@@ -42,15 +42,6 @@ void sanitizeSettings() {
   if (strlen(settings.ap_ssid) < 8) copyField(settings.ap_ssid, sizeof(settings.ap_ssid), "BambuTagger-BuddySearch");
   if (strlen(settings.ap_password) < 8) copyField(settings.ap_password, sizeof(settings.ap_password), "987654321");
 
-  settings.rows = clampInt(settings.rows, 1, 12);
-  settings.cols = clampInt(settings.cols, 1, 12);
-  settings.pixels_per_spool = clampInt(settings.pixels_per_spool, 1, 8);
-  if (settings.rows * settings.cols * settings.pixels_per_spool > BUDDYSEARCH_MAX_LEDS) {
-    settings.rows = BUDDYSEARCH_DEFAULT_ROWS;
-    settings.cols = BUDDYSEARCH_DEFAULT_COLS;
-    settings.pixels_per_spool = BUDDYSEARCH_DEFAULT_PIXELS;
-  }
-
   const int defaults[BUDDYSEARCH_MAX_SHELVES] = {
       BUDDYSEARCH_SHELF_PIN_DFLT_0, BUDDYSEARCH_SHELF_PIN_DFLT_1,
       BUDDYSEARCH_SHELF_PIN_DFLT_2, BUDDYSEARCH_SHELF_PIN_DFLT_3,
@@ -59,6 +50,14 @@ void sanitizeSettings() {
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
     ShelfConfig &sh = settings.shelves[i];
     if (!buddyPinAllowedForLed(sh.led_pin)) sh.led_pin = defaults[i];
+    sh.rows = clampInt(sh.rows, 1, 12);
+    sh.cols = clampInt(sh.cols, 1, 12);
+    sh.pixels_per_spool = clampInt(sh.pixels_per_spool, 1, 8);
+    if (sh.rows * sh.cols * sh.pixels_per_spool > BUDDYSEARCH_MAX_LEDS) {
+      sh.rows = BUDDYSEARCH_DEFAULT_ROWS;
+      sh.cols = BUDDYSEARCH_DEFAULT_COLS;
+      sh.pixels_per_spool = BUDDYSEARCH_DEFAULT_PIXELS;
+    }
     for (char *p = sh.name; *p; p++) {
       if (*p == '\r' || *p == '\n') *p = '\0';
     }
@@ -105,23 +104,6 @@ void sanitizeSettings() {
     char c = settings.highlight_color[i];
     if (c >= 'a' && c <= 'f') settings.highlight_color[i] = (char)(c - 'a' + 'A');
   }
-  if (!buddyPinAllowedForLed(settings.status_led_pin) ||
-      (settings.status_led_enabled && settings.status_led_pin >= 0 &&
-       settings.status_led_pin <= 48 && usedPins[settings.status_led_pin])) {
-    int fallback = -1;
-    for (int c : s_allowedPins) {
-      if (!usedPins[c]) {
-        fallback = c;
-        break;
-      }
-    }
-    if (fallback >= 0) {
-      settings.status_led_pin = fallback;
-    } else {
-      settings.status_led_enabled = false;
-      settings.status_led_pin = BUDDYSEARCH_STATUS_LED_PIN_DFLT;
-    }
-  }
   while (strlen(settings.bambuddy_url) > 1 && settings.bambuddy_url[strlen(settings.bambuddy_url) - 1] == '/') {
     settings.bambuddy_url[strlen(settings.bambuddy_url) - 1] = '\0';
   }
@@ -148,14 +130,10 @@ void settingsSave() {
   doc["ap_password"] = settings.ap_password;
   doc["bambuddy_url"] = settings.bambuddy_url;
   doc["bambuddy_api_key"] = settings.bambuddy_api_key;
-  doc["rows"] = settings.rows;
-  doc["cols"] = settings.cols;
-  doc["pixels_per_spool"] = settings.pixels_per_spool;
   doc["brightness"] = settings.brightness;
   doc["highlight_color"] = settings.highlight_color;
   doc["pulse"] = settings.pulse;
-  doc["status_led_enabled"] = settings.status_led_enabled;
-  doc["status_led_pin"] = settings.status_led_pin;
+  doc["spool_color"] = settings.spool_color;
 
   JsonArray shelves = doc.createNestedArray("shelves");
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
@@ -163,6 +141,9 @@ void settingsSave() {
     s["name"] = settings.shelves[i].name;
     s["pin"] = settings.shelves[i].led_pin;
     s["enabled"] = settings.shelves[i].enabled;
+    s["rows"] = settings.shelves[i].rows;
+    s["cols"] = settings.shelves[i].cols;
+    s["pixels_per_spool"] = settings.shelves[i].pixels_per_spool;
   }
 
   if (!s_fsReady) return;
@@ -200,14 +181,15 @@ void settingsLoad() {
   copyField(settings.ap_password, sizeof(settings.ap_password), doc["ap_password"] | "987654321");
   copyField(settings.bambuddy_url, sizeof(settings.bambuddy_url), doc["bambuddy_url"] | "");
   copyField(settings.bambuddy_api_key, sizeof(settings.bambuddy_api_key), doc["bambuddy_api_key"] | "");
-  settings.rows = doc["rows"] | BUDDYSEARCH_DEFAULT_ROWS;
-  settings.cols = doc["cols"] | BUDDYSEARCH_DEFAULT_COLS;
-  settings.pixels_per_spool = doc["pixels_per_spool"] | BUDDYSEARCH_DEFAULT_PIXELS;
+  // Legacy global geometry (or previously saved global keys) seeds shelves that
+  // do not yet carry their own rows/cols/pixels_per_spool.
+  const int legacyRows = doc["rows"] | BUDDYSEARCH_DEFAULT_ROWS;
+  const int legacyCols = doc["cols"] | BUDDYSEARCH_DEFAULT_COLS;
+  const int legacyPps = doc["pixels_per_spool"] | BUDDYSEARCH_DEFAULT_PIXELS;
   settings.brightness = (uint8_t) (int) (doc["brightness"] | 75);
   copyField(settings.highlight_color, sizeof(settings.highlight_color), doc["highlight_color"] | "#00E676");
   settings.pulse = doc["pulse"] | true;
-  settings.status_led_enabled = doc["status_led_enabled"] | BUDDYSEARCH_STATUS_LED_DFLT;
-  settings.status_led_pin = doc["status_led_pin"] | BUDDYSEARCH_STATUS_LED_PIN_DFLT;
+  settings.spool_color = doc["spool_color"] | false;
 
   if (doc.containsKey("shelves") && doc["shelves"].is<JsonArray>()) {
     JsonArray arr = doc["shelves"];
@@ -221,11 +203,19 @@ void settingsLoad() {
       }
       def.led_pin = settings.shelves[i].led_pin;
       def.enabled = i == 0;
+      def.rows = legacyRows;
+      def.cols = legacyCols;
+      def.pixels_per_spool = legacyPps;
       if (i < (int) arr.size()) {
         JsonObject o = arr[i];
-        copyField(def.name, sizeof(def.name), o["name"] | def.name);
-        def.led_pin = o["pin"] | def.led_pin;
-        def.enabled = o["enabled"] | def.enabled;
+        if (o.containsKey("name")) copyField(def.name, sizeof(def.name), o["name"] | def.name);
+        if (o.containsKey("pin")) def.led_pin = o["pin"] | def.led_pin;
+        if (o.containsKey("enabled")) def.enabled = o["enabled"].as<bool>();
+        if (o.containsKey("rows")) def.rows = o["rows"] | legacyRows;
+        if (o.containsKey("cols")) def.cols = o["cols"] | legacyCols;
+        if (o.containsKey("pixels_per_spool")) {
+          def.pixels_per_spool = o["pixels_per_spool"] | legacyPps;
+        }
       }
       settings.shelves[i] = def;
     }
@@ -234,6 +224,9 @@ void settingsLoad() {
     copyField(settings.shelves[0].name, sizeof(settings.shelves[0].name), doc["shelf_name"] | "Billy-01");
     settings.shelves[0].led_pin = doc["led_pin"] | BUDDYSEARCH_DEFAULT_LED_PIN;
     settings.shelves[0].enabled = true;
+    settings.shelves[0].rows = legacyRows;
+    settings.shelves[0].cols = legacyCols;
+    settings.shelves[0].pixels_per_spool = legacyPps;
     for (int i = 1; i < BUDDYSEARCH_MAX_SHELVES; i++) settings.shelves[i].enabled = false;
   }
   sanitizeSettings();
@@ -245,8 +238,8 @@ void settingsReset() {
   settingsSave();
 }
 
-int buddyLedsPerShelf() {
-  return settings.rows * settings.cols * settings.pixels_per_spool;
+int buddyLedsPerShelf(const ShelfConfig &sh) {
+  return sh.rows * sh.cols * sh.pixels_per_spool;
 }
 
 int buddyEnabledShelves() {

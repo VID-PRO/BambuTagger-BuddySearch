@@ -4,8 +4,10 @@ import type {
   BambuddyUpdate,
   BuddyConfig,
   ConfigEnvelope,
+  GithubUpdateResponse,
   LedUpdate,
   LogLine,
+  ReleaseInfo,
   SpoolInfo,
   StatusResponse,
   WifiNetwork,
@@ -46,26 +48,18 @@ function demoConfig(): BuddyConfig {
     bambuddy: {
       url: 'http://192.168.1.100:8000',
       apiKeySet: true,
-      rows: 4,
-      cols: 5,
-      pixelsPerSpool: 2,
     },
     led: {
       brightness: 75,
       highlightColor: '#00E676',
       pulse: true,
-      rows: 4,
-      cols: 5,
-      pixelsPerSpool: 2,
-      count: 40,
+      spoolColor: false,
       shelves: [
-        { name: 'Billy-01', pin: 17, enabled: true },
-        { name: 'Billy-02', pin: 18, enabled: false },
-        { name: 'Billy-03', pin: 11, enabled: false },
-        { name: 'Billy-04', pin: 12, enabled: false },
+        { name: 'Billy-01', pin: 17, enabled: true, rows: 4, cols: 5, pixelsPerSpool: 2 },
+        { name: 'Billy-02', pin: 18, enabled: false, rows: 4, cols: 5, pixelsPerSpool: 2 },
+        { name: 'Billy-03', pin: 11, enabled: false, rows: 4, cols: 5, pixelsPerSpool: 2 },
+        { name: 'Billy-04', pin: 12, enabled: false, rows: 4, cols: 5, pixelsPerSpool: 2 },
       ],
-      statusLedEnabled: false,
-      statusLedPin: 13,
     },
   };
 }
@@ -79,7 +73,7 @@ function demoPlacedSpools(spools: SpoolInfo[], cfg: BuddyConfig): SpoolInfo[] {
     const shelf = shelves.find((s) => s.name.trim().toLowerCase() === name);
     const row = Number(m[2]);
     const col = Number(m[3]);
-    if (!shelf || row < 1 || row > cfg.bambuddy.rows || col < 1 || col > cfg.bambuddy.cols) {
+    if (!shelf || row < 1 || row > shelf.rows || col < 1 || col > shelf.cols) {
       return { ...sp, shelf: '', row: 0, col: 0, placed: false };
     }
     return { ...sp, shelf: shelf.name, row, col, placed: true };
@@ -143,17 +137,15 @@ function demoStatus(cfg: BuddyConfig, query: string, rawSpools: SpoolInfo[]): St
       brightness: cfg.led.brightness,
       highlightColor: cfg.led.highlightColor,
       pulse: cfg.led.pulse,
-      rows: cfg.bambuddy.rows,
-      cols: cfg.bambuddy.cols,
-      pixelsPerSpool: cfg.bambuddy.pixelsPerSpool,
-      count: cfg.bambuddy.rows * cfg.bambuddy.cols * cfg.bambuddy.pixelsPerSpool,
+      spoolColor: cfg.led.spoolColor,
       shelves: cfg.led.shelves.map((s) => ({ ...s })),
-      statusLedEnabled: cfg.led.statusLedEnabled,
-      statusLedPin: cfg.led.statusLedPin,
     },
     ota: { active: false, progress: 0, error: '' },
   };
 }
+
+const DEMO_RELEASE_TAG = 'v1.1.0';
+const DEMO_RELEASE_SIZE = 1694000;
 
 const DEMO_WIFI: WifiNetwork[] = [
   { ssid: 'Demo-WLAN', rssi: -48, auth: 3, channel: 6 },
@@ -187,6 +179,8 @@ interface BuddyContextValue {
   refreshInventory(): Promise<void>;
   saveBambuddy(update: BambuddyUpdate): Promise<boolean>;
   saveLed(update: LedUpdate): Promise<void>;
+  checkRelease(): Promise<ReleaseInfo>;
+  updateFromGithub(): Promise<GithubUpdateResponse>;
   saveWifi(update: WifiUpdate): Promise<boolean>;
   scanWifi(): Promise<WifiNetwork[]>;
   getLogs(): Promise<LogLine[]>;
@@ -212,6 +206,7 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastId = useRef(1);
   const demoRef = useRef<{ cfg: BuddyConfig; query: string; spools: SpoolInfo[] } | null>(null);
+  const demoUpdatedRef = useRef(false);
 
   const toast = useCallback((text: string, kind: ToastItem['kind'] = 'info') => {
     const id = toastId.current++;
@@ -352,12 +347,6 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
       if (mode === 'demo' && demoRef.current) {
         const { cfg } = demoRef.current;
         cfg.bambuddy.url = update.url;
-        cfg.bambuddy.rows = update.rows;
-        cfg.bambuddy.cols = update.cols;
-        cfg.bambuddy.pixelsPerSpool = update.pixelsPerSpool;
-        cfg.led.rows = update.rows;
-        cfg.led.cols = update.cols;
-        cfg.led.pixelsPerSpool = update.pixelsPerSpool;
         setConfig({ ...cfg });
         setStatus(demoStatus(cfg, demoRef.current.query, demoRef.current.spools));
         toast('Einstellungen gespeichert (Demo)', 'ok');
@@ -384,9 +373,8 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
         cfg.led.brightness = update.brightness;
         cfg.led.highlightColor = update.highlightColor;
         cfg.led.pulse = update.pulse;
+        cfg.led.spoolColor = update.spoolColor;
         cfg.led.shelves = update.shelves.map((s) => ({ ...s }));
-        cfg.led.statusLedEnabled = update.statusLedEnabled;
-        cfg.led.statusLedPin = update.statusLedPin;
         setConfig({ ...cfg });
         setStatus(demoStatus(cfg, demoRef.current.query, demoRef.current.spools));
         toast('LED-Einstellungen gespeichert (Demo)', 'ok');
@@ -403,6 +391,27 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
     },
     [mode, refresh, toast],
   );
+
+  const checkRelease = useCallback(async (): Promise<ReleaseInfo> => {
+    if (mode === 'demo') {
+      await new Promise((r) => window.setTimeout(r, 500));
+      if (demoUpdatedRef.current) {
+        return { ok: true, current: DEMO_RELEASE_TAG, latest: DEMO_RELEASE_TAG, tag: '1.1.0', update: false, size: DEMO_RELEASE_SIZE };
+      }
+      return { ok: true, current: 'v1.0.0', latest: DEMO_RELEASE_TAG, tag: '1.1.0', update: true, size: DEMO_RELEASE_SIZE };
+    }
+    return api.checkRelease();
+  }, [mode]);
+
+  const updateFromGithub = useCallback(async (): Promise<GithubUpdateResponse> => {
+    if (mode === 'demo') {
+      await new Promise((r) => window.setTimeout(r, 1500));
+      if (demoUpdatedRef.current) throw new ApiError('Bereits aktuell.', 409);
+      demoUpdatedRef.current = true;
+      return { ok: true, tag: DEMO_RELEASE_TAG, size: DEMO_RELEASE_SIZE };
+    }
+    return api.updateFromGithub();
+  }, [mode]);
 
   const saveWifi = useCallback(
     async (update: WifiUpdate): Promise<boolean> => {
@@ -510,6 +519,8 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
       refreshInventory,
       saveBambuddy,
       saveLed,
+      checkRelease,
+      updateFromGithub,
       saveWifi,
       scanWifi,
       getLogs,
@@ -534,6 +545,8 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
       refreshInventory,
       saveBambuddy,
       saveLed,
+      checkRelease,
+      updateFromGithub,
       saveWifi,
       scanWifi,
       getLogs,

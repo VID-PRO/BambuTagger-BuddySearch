@@ -3,8 +3,7 @@
 #include <Arduino.h>
 #include <stdint.h>
 
-// Drives the WS2812B cabinet strips (one GPIO per shelf). Two pixels per spool,
-// serpentine layout, shared highlight colour/brightness/pulse.
+// Drives the WS2812B cabinet strips (one GPIO and one raster per shelf).
+// Each spool uses pixels_per_spool pixels in serpentine order.
 void buddyLedsBegin();
 void buddyLedsTask(void *param);
-void buddyLedsSetOtaActive(bool active);

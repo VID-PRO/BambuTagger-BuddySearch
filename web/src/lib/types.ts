@@ -62,19 +62,17 @@ export interface ShelfConfig {
   name: string;
   pin: number;
   enabled: boolean;
+  rows: number;
+  cols: number;
+  pixelsPerSpool: number;
 }
 
 export interface LedInfo {
   brightness: number;
   highlightColor: string;
   pulse: boolean;
-  rows: number;
-  cols: number;
-  pixelsPerSpool: number;
-  count: number;
+  spoolColor: boolean;
   shelves: ShelfConfig[];
-  statusLedEnabled: boolean;
-  statusLedPin: number;
 }
 
 export interface OtaInfo {
@@ -103,9 +101,6 @@ export interface NetworkConfig {
 export interface BambuddyConfig {
   url: string;
   apiKeySet: boolean;
-  rows: number;
-  cols: number;
-  pixelsPerSpool: number;
 }
 
 export interface LedConfig extends LedInfo {}
@@ -137,18 +132,30 @@ export interface LogLine {
 export interface BambuddyUpdate {
   url: string;
   apiKey?: string;
-  rows: number;
-  cols: number;
-  pixelsPerSpool: number;
 }
 
 export interface LedUpdate {
   brightness: number;
   highlightColor: string;
   pulse: boolean;
+  spoolColor: boolean;
   shelves: ShelfConfig[];
-  statusLedEnabled: boolean;
-  statusLedPin: number;
+}
+
+export interface ReleaseInfo {
+  ok: boolean;
+  current: string;
+  latest?: string;
+  tag?: string;
+  update?: boolean;
+  size?: number;
+  error?: string;
+}
+
+export interface GithubUpdateResponse {
+  ok: boolean;
+  tag: string;
+  size?: number;
 }
 
 export interface WifiUpdate {

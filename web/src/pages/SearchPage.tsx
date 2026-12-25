@@ -15,6 +15,11 @@ function spoolSub(sp: SpoolInfo): string {
   return [sp.brand, sp.colorName].filter(Boolean).join(' · ') || '–';
 }
 
+function spoolGlow(sp: SpoolInfo | undefined, fallback: string): string {
+  const raw = (sp?.colorHex ?? '').replace(/^#/, '');
+  return /^[0-9a-fA-F]{6}$/.test(raw) ? `#${raw.toUpperCase()}` : fallback;
+}
+
 export function SearchPage() {
   const k = useBuddy();
   const s = k.status;
@@ -57,6 +62,36 @@ export function SearchPage() {
   const placedMatched = matchedSpools.filter((sp) => sp.placed);
   const matchedOnShelf = placedMatched.filter((sp) => sp.shelf === activeShelf);
 
+  const matchedKey = (inv?.search.matchedIds ?? []).join(',');
+  const placedKey = matchedSpools
+    .filter((sp) => sp.placed)
+    .map((sp) => `${sp.id}:${sp.shelf}`)
+    .join(',');
+  const shelvesKey = shelves
+    .map((sh) => `${sh.name}:${sh.rows}x${sh.cols}x${sh.pixelsPerSpool}`)
+    .join('|');
+
+  // When a search (or its matches) changes, show the shelf with the most hits.
+  useEffect(() => {
+    if (!inv?.search.active || shelves.length === 0) return;
+    const counts = new Map<string, number>();
+    for (const sh of shelves) counts.set(sh.name, 0);
+    for (const sp of matchedSpools) {
+      if (sp.placed && counts.has(sp.shelf)) counts.set(sp.shelf, (counts.get(sp.shelf) ?? 0) + 1);
+    }
+    let best = '';
+    let bestHits = 0;
+    for (const sh of shelves) {
+      const hits = counts.get(sh.name) ?? 0;
+      if (hits > bestHits) {
+        bestHits = hits;
+        best = sh.name;
+      }
+    }
+    if (best) setShelfName(best);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inv?.search.active, inv?.search.query, matchedKey, placedKey, shelvesKey]);
+
   const cellMap = useMemo(() => {
     const map = new Map<string, SpoolInfo[]>();
     for (const sp of inv?.spools ?? []) {
@@ -71,9 +106,9 @@ export function SearchPage() {
 
   if (!s || !inv || !led) return <PageLoading />;
 
-  const rows = Math.max(1, led.rows);
-  const cols = Math.max(1, led.cols);
-  const pixels = Math.max(1, led.pixelsPerSpool);
+  const rows = Math.max(1, activeCfg?.rows ?? 1);
+  const cols = Math.max(1, activeCfg?.cols ?? 1);
+  const pixels = Math.max(1, activeCfg?.pixelsPerSpool ?? 1);
   const perShelfCount = rows * cols * pixels;
   const searchActive = inv.search.active;
   const highlight = hexWithHash(led.highlightColor);
@@ -196,12 +231,14 @@ export function SearchPage() {
                 Array.from({ length: cols }, (_, c) => c + 1).map((col) => {
                   const cellSpools = cellMap.get(`${activeShelf}|${row}-${col}`) ?? [];
                   const first = cellSpools[0];
-                  const isMatched = cellSpools.some((sp) => matchedIds.has(sp.id));
+                  const matchedSpool = cellSpools.find((sp) => matchedIds.has(sp.id));
+                  const isMatched = Boolean(matchedSpool);
+                  const cellGlow = led.spoolColor && matchedSpool ? spoolGlow(matchedSpool, highlight) : highlight;
                   return (
                     <div
                       key={`${row}-${col}`}
                       className={`cabinet-cell ${first ? 'is-occupied' : ''} ${isMatched ? 'is-match' : ''}`}
-                      style={isMatched ? ({ ['--glow' as string]: highlight } as CSSProperties) : undefined}
+                      style={isMatched ? ({ ['--glow' as string]: cellGlow } as CSSProperties) : undefined}
                     >
                       <div className="cabinet-cell-top">
                         <span className="cabinet-coord">
@@ -244,7 +281,9 @@ export function SearchPage() {
                   LED-Streifen · {activeShelf || '–'}
                   {activeCfg ? ` · GPIO ${activeCfg.pin}` : ''} · {perShelfCount} LEDs
                 </span>
-                <span className="muted small">Start oben links · Zickzack · {pixels} Pixel je Spule</span>
+                <span className="muted small">
+                  {led.spoolColor ? 'Spulenfarbe' : 'Markierungsfarbe'} · Start oben links · Zickzack · {pixels} Pixel je Spule
+                </span>
               </div>
               <div className="strip-preview">
                 {Array.from({ length: rows }, (_, r) => r + 1).flatMap((row) => {
@@ -254,7 +293,9 @@ export function SearchPage() {
                       : Array.from({ length: cols }, (_, c) => cols - c);
                   return colOrder.map((col) => {
                     const cellSpools = cellMap.get(`${activeShelf}|${row}-${col}`) ?? [];
-                    const on = cellSpools.some((sp) => matchedIds.has(sp.id));
+                    const matchedSpool = cellSpools.find((sp) => matchedIds.has(sp.id));
+                    const on = Boolean(matchedSpool);
+                    const glow = led.spoolColor && matchedSpool ? spoolGlow(matchedSpool, highlight) : highlight;
                     return (
                       <div key={`${row}-${col}`} className={`strip-cell ${on ? 'is-on' : ''}`}>
                         {Array.from({ length: pixels }, (_, p) => (
@@ -263,7 +304,7 @@ export function SearchPage() {
                             className="strip-led"
                             style={
                               on
-                                ? ({ ['--glow' as string]: highlight } as CSSProperties)
+                                ? ({ ['--glow' as string]: glow } as CSSProperties)
                                 : undefined
                             }
                           />

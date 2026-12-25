@@ -109,15 +109,14 @@ void setup() {
   }
   uiBegin();
 
-  LOG_I("Konfiguration: %dx%d, %d Pixel/Spule, %d Regal(e) aktiv", settings.rows, settings.cols,
-        settings.pixels_per_spool, buddyEnabledShelves());
+  LOG_I("Konfiguration: %d Regal(e) aktiv", buddyEnabledShelves());
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
     const ShelfConfig &sh = settings.shelves[i];
     if (sh.enabled) {
-      LOG_I("Regal %s: %d LEDs an GPIO %d", sh.name, buddyLedsPerShelf(), sh.led_pin);
+      LOG_I("Regal %s: %dx%dx%d = %d LEDs an GPIO %d", sh.name, sh.rows, sh.cols,
+            sh.pixels_per_spool, buddyLedsPerShelf(sh), sh.led_pin);
     }
   }
-  LOG_I("Status-LED: %s (GPIO %d)", settings.status_led_enabled ? "an" : "aus", settings.status_led_pin);
 
   inventoryBegin();
   buddyLedsBegin();

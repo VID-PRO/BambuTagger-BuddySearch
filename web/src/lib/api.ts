@@ -1,8 +1,10 @@
 import type {
   BambuddyUpdate,
   ConfigEnvelope,
+  GithubUpdateResponse,
   LedUpdate,
   LogLine,
+  ReleaseInfo,
   StatusResponse,
   WifiNetwork,
   WifiUpdate,
@@ -51,6 +53,9 @@ export const api = {
     httpJson<StatusResponse>('/api/search', { method: 'POST', body: JSON.stringify({ query }) }, 8000),
   clearSearch: () => httpJson<StatusResponse>('/api/search/clear', { method: 'POST' }, 8000),
   refreshInventory: () => httpJson<StatusResponse>('/api/inventory/refresh', { method: 'POST' }, 16000),
+  checkRelease: () => httpJson<ReleaseInfo>('/api/ota/check', {}, 20000),
+  updateFromGithub: () =>
+    httpJson<GithubUpdateResponse>('/api/ota/github', { method: 'POST' }, 180000),
   saveBambuddy: (update: BambuddyUpdate) =>
     httpJson<ConfigEnvelope>('/api/config/bambuddy', { method: 'PUT', body: JSON.stringify(update) }, 10000),
   saveLed: (update: LedUpdate) =>

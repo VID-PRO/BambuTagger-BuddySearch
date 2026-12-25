@@ -6,16 +6,17 @@
 #include <LittleFS.h>
 #include <Update.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "BuddyLeds.h"
 #include "Inventory.h"
 #include "NetworkManager.h"
 #include "Settings.h"
 #include "logbuf.h"
+#include "ui/BuddyUi.h"
 #include "version.h"
 #include "web_assets.h"
 
@@ -125,6 +126,9 @@ bool shelfConfigChanged(const BuddySettings &a, const BuddySettings &b) {
     if (a.shelves[i].enabled != b.shelves[i].enabled) return true;
     if (strcmp(a.shelves[i].name, b.shelves[i].name) != 0) return true;
     if (a.shelves[i].led_pin != b.shelves[i].led_pin) return true;
+    if (a.shelves[i].rows != b.shelves[i].rows) return true;
+    if (a.shelves[i].cols != b.shelves[i].cols) return true;
+    if (a.shelves[i].pixels_per_spool != b.shelves[i].pixels_per_spool) return true;
   }
   return false;
 }
@@ -156,8 +160,13 @@ bool validateShelves(const BuddySettings &cfg, char *error, size_t errorLen) {
         return false;
       }
     }
-    if (cfg.status_led_enabled && sh.led_pin == cfg.status_led_pin) {
-      snprintf(error, errorLen, "GPIO %d wird bereits von der Status-LED verwendet.", sh.led_pin);
+    if (sh.rows < 1 || sh.rows > 12 || sh.cols < 1 || sh.cols > 12 ||
+        sh.pixels_per_spool < 1 || sh.pixels_per_spool > 8) {
+      snprintf(error, errorLen, "Regal %s: ungueltiges Raster (1-12 Reihen/Spalten, 1-8 Pixel).", sh.name);
+      return false;
+    }
+    if (sh.rows * sh.cols * sh.pixels_per_spool > BUDDYSEARCH_MAX_LEDS) {
+      snprintf(error, errorLen, "Regal %s: zu viele LEDs (maximal %d).", sh.name, BUDDYSEARCH_MAX_LEDS);
       return false;
     }
     enabled++;
@@ -173,18 +182,18 @@ void fillLedJson(JsonObject l) {
   l["brightness"] = settings.brightness;
   l["highlightColor"] = settings.highlight_color;
   l["pulse"] = settings.pulse;
-  l["rows"] = settings.rows;
-  l["cols"] = settings.cols;
-  l["pixelsPerSpool"] = settings.pixels_per_spool;
-  l["count"] = buddyLedsPerShelf();
-  l["statusLedEnabled"] = settings.status_led_enabled;
-  l["statusLedPin"] = settings.status_led_pin;
+  l["spoolColor"] = settings.spool_color;
   JsonArray shelves = l.createNestedArray("shelves");
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    const ShelfConfig &sh = settings.shelves[i];
     JsonObject s = shelves.createNestedObject();
-    s["name"] = settings.shelves[i].name;
-    s["pin"] = settings.shelves[i].led_pin;
-    s["enabled"] = settings.shelves[i].enabled;
+    s["name"] = sh.name;
+    s["pin"] = sh.led_pin;
+    s["enabled"] = sh.enabled;
+    s["rows"] = sh.rows;
+    s["cols"] = sh.cols;
+    s["pixelsPerSpool"] = sh.pixels_per_spool;
+    s["count"] = buddyLedsPerShelf(sh);
   }
 }
 
@@ -222,9 +231,6 @@ void fillConfigJson(const BuddySettings &cfg, JsonObject root) {
   JsonObject b = root.createNestedObject("bambuddy");
   b["url"] = cfg.bambuddy_url;
   b["apiKeySet"] = cfg.bambuddy_api_key[0] != '\0';
-  b["rows"] = cfg.rows;
-  b["cols"] = cfg.cols;
-  b["pixelsPerSpool"] = cfg.pixels_per_spool;
 
   fillLedJson(root.createNestedObject("led"));
 }
@@ -360,7 +366,6 @@ void handlePutBambuddy() {
   if (!body.is<JsonObject>()) return sendError(400, "Ungültiger Request");
 
   bool changed = false;
-  bool reboot = false;
 
   if (body.containsKey("url")) {
     const char *url = body["url"] | "";
@@ -380,34 +385,14 @@ void handlePutBambuddy() {
       }
     }
   }
-  if (body.containsKey("rows") || body.containsKey("cols") || body.containsKey("pixelsPerSpool")) {
-    int rows = body.containsKey("rows") ? (int) body["rows"].as<int>() : settings.rows;
-    int cols = body.containsKey("cols") ? (int) body["cols"].as<int>() : settings.cols;
-    int pps = body.containsKey("pixelsPerSpool") ? (int) body["pixelsPerSpool"].as<int>() : settings.pixels_per_spool;
-    if (rows < 1 || rows > 12 || cols < 1 || cols > 12 || pps < 1 || pps > 8) {
-      return sendError(400, "Ungültige Schrank-Geometrie.");
-    }
-    if (rows * cols * pps > BUDDYSEARCH_MAX_LEDS) {
-      return sendError(400, "Zu viele LEDs (maximal 300).");
-    }
-    if (rows != settings.rows || cols != settings.cols || pps != settings.pixels_per_spool) {
-      settings.rows = rows;
-      settings.cols = cols;
-      settings.pixels_per_spool = pps;
-      changed = true;
-      reboot = true;
-    }
-  }
 
   if (changed) {
     settingsSave();
-    LOG_I("Bambuddy-Konfiguration gespeichert (URL=%s, %dx%d, %d Pixel/Spule)", settings.bambuddy_url,
-          settings.rows, settings.cols, settings.pixels_per_spool);
-    if (reboot) scheduleReboot(1200);
-    else inventoryRequestRefresh();
+    LOG_I("Bambuddy-Konfiguration gespeichert (URL=%s)", settings.bambuddy_url);
+    inventoryRequestRefresh();
   }
   DynamicJsonDocument doc(6144);
-  fillConfigResponse(doc, reboot);
+  fillConfigResponse(doc, false);
   sendJson(200, doc);
 }
 
@@ -431,27 +416,19 @@ void handlePutLed() {
   if (body.containsKey("pulse")) {
     next.pulse = body["pulse"].as<bool>();
   }
-  if (body.containsKey("statusLedEnabled")) {
-    next.status_led_enabled = body["statusLedEnabled"].as<bool>();
+  if (body.containsKey("spoolColor")) {
+    next.spool_color = body["spoolColor"].as<bool>();
   }
-  if (body.containsKey("statusLedPin")) {
-    int pin = body["statusLedPin"] | -1;
-    if (!buddyPinAllowedForLed(pin)) {
-      return sendError(400, "Status-LED: GPIO ist belegt. Erlaubt: 10, 11, 12, 13, 17, 18.");
-    }
-    next.status_led_pin = pin;
-  }
-
   if (body.containsKey("shelves")) {
     if (!body["shelves"].is<JsonArray>()) return sendError(400, "shelves muss eine Liste sein.");
     JsonArray arr = body["shelves"].as<JsonArray>();
     if (arr.size() > BUDDYSEARCH_MAX_SHELVES) {
       char msg[64];
-      snprintf(msg, sizeof(msg), "Es werden maximal %d Regale unterstützt.", BUDDYSEARCH_MAX_SHELVES);
+      snprintf(msg, sizeof(msg), "Es werden maximal %d Regale unterstuetzt.", BUDDYSEARCH_MAX_SHELVES);
       return sendError(400, msg);
     }
     for (size_t i = 0; i < arr.size(); i++) {
-      if (!arr[i].is<JsonObject>()) return sendError(400, "Ungültiger Regaleintrag.");
+      if (!arr[i].is<JsonObject>()) return sendError(400, "Ungueltiger Regaleintrag.");
       JsonObject o = arr[i];
       ShelfConfig &sh = next.shelves[i];
       if (o.containsKey("name")) {
@@ -475,26 +452,45 @@ void handlePutLed() {
       if (o.containsKey("enabled")) {
         sh.enabled = o["enabled"].as<bool>();
       }
+      if (o.containsKey("rows")) {
+        int v = o["rows"] | -1;
+        if (v < 1 || v > 12) return sendError(400, "Reihen pro Regal muessen zwischen 1 und 12 liegen.");
+        sh.rows = v;
+      }
+      if (o.containsKey("cols")) {
+        int v = o["cols"] | -1;
+        if (v < 1 || v > 12) return sendError(400, "Spalten pro Regal muessen zwischen 1 und 12 liegen.");
+        sh.cols = v;
+      }
+      if (o.containsKey("pixelsPerSpool")) {
+        int v = o["pixelsPerSpool"] | -1;
+        if (v < 1 || v > 8) return sendError(400, "Pixel pro Spule muessen zwischen 1 und 8 liegen.");
+        sh.pixels_per_spool = v;
+      }
+      if ((long) sh.rows * sh.cols * sh.pixels_per_spool > BUDDYSEARCH_MAX_LEDS) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "Regal %u hat zu viele LEDs (maximal %d).", (unsigned) (i + 1),
+                 BUDDYSEARCH_MAX_LEDS);
+        return sendError(400, msg);
+      }
     }
   }
 
-  char validationError[96] = "";
+  char validationError[128] = "";
   bool shelvesChanged = shelfConfigChanged(next, settings);
-  if ((shelvesChanged || body.containsKey("statusLedEnabled") || body.containsKey("statusLedPin")) &&
-      !validateShelves(next, validationError, sizeof(validationError))) {
+  if (shelvesChanged && !validateShelves(next, validationError, sizeof(validationError))) {
     return sendError(400, validationError);
   }
 
   bool changed = next.brightness != settings.brightness || next.pulse != settings.pulse ||
-                 strcasecmp(next.highlight_color, settings.highlight_color) != 0 ||
-                 next.status_led_enabled != settings.status_led_enabled ||
-                 next.status_led_pin != settings.status_led_pin || shelvesChanged;
+                 next.spool_color != settings.spool_color ||
+                 strcasecmp(next.highlight_color, settings.highlight_color) != 0 || shelvesChanged;
   if (changed) {
     settings = next;
     settingsSave();
-    LOG_I("LED-Konfiguration gespeichert (%d Regal(e), Helligkeit %u%%, Farbe %s, Puls %s, Status-LED %s an GPIO %d)",
-          buddyEnabledShelves(), settings.brightness, settings.highlight_color, settings.pulse ? "an" : "aus",
-          settings.status_led_enabled ? "an" : "aus", settings.status_led_pin);
+    LOG_I("LED-Konfiguration gespeichert (%d Regal(e), Helligkeit %u%%, Farbe %s, Spulenfarbe %s, Puls %s)",
+          buddyEnabledShelves(), settings.brightness, settings.highlight_color,
+          settings.spool_color ? "an" : "aus", settings.pulse ? "an" : "aus");
     if (shelvesChanged) inventoryRequestRefresh();
   }
   DynamicJsonDocument doc(6144);
@@ -586,23 +582,25 @@ void failOta(const char *msg) {
   s_otaUp.failed = true;
   s_otaUp.ok = false;
   s_otaUp.active = false;
-  buddyLedsSetOtaActive(false);
+  uiOtaEnd();
   LOG_E("OTA fehlgeschlagen: %s", s_otaUp.error);
 }
 
 void handleOtaUpload() {
   HTTPUpload &up = server.upload();
+  static int s_lastUploadPct = -1;
   switch (up.status) {
     case UPLOAD_FILE_START: {
       memset(&s_otaUp, 0, sizeof(s_otaUp));
       s_otaUp.active = true;
-      buddyLedsSetOtaActive(true);
+      s_lastUploadPct = -1;
       int contentLen = server.clientContentLength();
       s_otaUp.total = contentLen > 600 ? (size_t) contentLen - 400 : 0;
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
         failOta(Update.errorString());
         return;
       }
+      uiOtaBegin("Firmware wird empfangen...");
       LOG_I("OTA-Upload gestartet (%d Bytes)", contentLen);
       break;
     }
@@ -615,6 +613,16 @@ void handleOtaUpload() {
         return;
       }
       s_otaUp.written += written;
+      if (s_otaUp.total > 0) {
+        int pct = (int) (s_otaUp.written * 100 / s_otaUp.total);
+        if (pct > 99) pct = 99;
+        if (s_lastUploadPct < 0 || pct / 5 != s_lastUploadPct / 5) {
+          s_lastUploadPct = pct;
+          char msg[64];
+          snprintf(msg, sizeof(msg), "Firmware wird empfangen... %d%%", pct);
+          uiOtaProgress(pct, msg);
+        }
+      }
       break;
     }
     case UPLOAD_FILE_END: {
@@ -635,20 +643,253 @@ void handleOtaUpload() {
       }
       s_otaUp.active = false;
       s_otaUp.ok = true;
-      buddyLedsSetOtaActive(false);
+      uiOtaProgress(100, "Update abgeschlossen! Neustart...");
       LOG_I("OTA-Abbild geschrieben (%u Bytes)", (unsigned) s_otaUp.written);
       break;
     }
     case UPLOAD_FILE_ABORTED: {
       s_otaUp.completed = true;
       Update.abort();
-      buddyLedsSetOtaActive(false);
       if (!s_otaUp.failed) failOta("Upload wurde abgebrochen.");
       break;
     }
     default:
       break;
   }
+}
+
+// ---- GitHub release OTA -----------------------------------------------------
+
+struct GhReleaseInfo {
+  bool ok = false;
+  bool update = false;
+  String tag;
+  String url;
+  int size = 0;
+  String error;
+};
+
+static const char *const GITHUB_REPO = "VID-PRO/BambuTagger-BuddySearch";
+
+static String currentVersionClean() {
+  String v = BUDDYSEARCH_VERSION;
+  if (v.startsWith("v") || v.startsWith("V")) v = v.substring(1);
+  return v;
+}
+
+static bool releaseVerNewer(const String &a, const String &b) {
+  int va[3] = {0, 0, 0}, vb[3] = {0, 0, 0};
+  auto parse = [](const String &s, int out[3]) {
+    int comp = 0;
+    for (size_t i = 0; i < s.length() && comp < 3; i++) {
+      char c = s[i];
+      if (c == '.') comp++;
+      else if (c >= '0' && c <= '9') out[comp] = out[comp] * 10 + (c - '0');
+    }
+  };
+  parse(a, va);
+  parse(b, vb);
+  for (int i = 0; i < 3; i++) {
+    if (va[i] != vb[i]) return va[i] > vb[i];
+  }
+  return false;
+}
+
+static GhReleaseInfo fetchLatestRelease() {
+  GhReleaseInfo r;
+  if (WiFi.status() != WL_CONNECTED) {
+    r.error = "Keine WLAN-Verbindung.";
+    return r;
+  }
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(12000);
+  http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+  if (!http.begin(client, String("https://api.github.com/repos/") + GITHUB_REPO + "/releases/latest")) {
+    r.error = "GitHub-Verbindung fehlgeschlagen.";
+    return r;
+  }
+  http.addHeader("User-Agent", String("BambuTagger-BuddySearch/") + BUDDYSEARCH_VERSION);
+  http.addHeader("Accept", "application/vnd.github+json");
+  int code = http.GET();
+  if (code != 200) {
+    if (code == 404) r.error = "Kein GitHub-Release gefunden.";
+    else r.error = String("GitHub API HTTP ") + code;
+    http.end();
+    return r;
+  }
+  DynamicJsonDocument filter(512);
+  filter["tag_name"] = true;
+  JsonObject fa = filter.createNestedArray("assets").createNestedObject();
+  fa["name"] = true;
+  fa["browser_download_url"] = true;
+  fa["size"] = true;
+  DynamicJsonDocument doc(8192);
+  DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  http.end();
+  if (err) {
+    r.error = String("JSON: ") + err.c_str();
+    return r;
+  }
+  String tag = doc["tag_name"] | "";
+  if (tag.startsWith("v") || tag.startsWith("V")) tag = tag.substring(1);
+  if (tag.length() == 0) {
+    r.error = "Kein Release-Tag gefunden.";
+    return r;
+  }
+  // Never pick the factory image for OTA - only app-only images are safe.
+  static const char *const preferred[] = {"BambuTagger-BuddySearch-ota.bin", "firmware.bin"};
+  String url, assetName;
+  int size = 0;
+  JsonArray assets = doc["assets"].as<JsonArray>();
+  for (const char *want : preferred) {
+    for (JsonObject asset : assets) {
+      String name = asset["name"] | "";
+      if (name == want) {
+        url = asset["browser_download_url"] | "";
+        assetName = name;
+        size = asset["size"] | 0;
+        break;
+      }
+    }
+    if (url.length() > 0) break;
+  }
+  if (url.length() == 0) {
+    r.error = "Release enthaelt kein OTA-Image (BambuTagger-BuddySearch-ota.bin / firmware.bin).";
+    return r;
+  }
+  r.tag = tag;
+  r.url = url;
+  r.size = size;
+  r.ok = true;
+  r.update = releaseVerNewer(tag, currentVersionClean());
+  LOG_I("GitHub-Release: v%s, Asset %s (%d Bytes), Update=%s", tag.c_str(), assetName.c_str(), size,
+        r.update ? "ja" : "nein");
+  return r;
+}
+
+void handleOtaCheck() {
+  GhReleaseInfo info = fetchLatestRelease();
+  DynamicJsonDocument doc(768);
+  doc["ok"] = info.ok;
+  doc["current"] = String("v") + BUDDYSEARCH_VERSION;
+  if (!info.ok) {
+    doc["error"] = info.error;
+  } else {
+    doc["latest"] = String("v") + info.tag;
+    doc["tag"] = info.tag;
+    doc["update"] = info.update;
+    doc["size"] = info.size;
+  }
+  sendJson(200, doc);
+}
+
+void handleOtaGithub() {
+  if (s_otaUp.active) {
+    return sendError(409, "Auf dem Geraet laeuft bereits ein Firmware-Update.");
+  }
+  GhReleaseInfo info = fetchLatestRelease();
+  if (!info.ok) return sendError(502, info.error.c_str());
+  if (!info.update) return sendError(409, "Bereits aktuell.");
+
+  memset(&s_otaUp, 0, sizeof(s_otaUp));
+  s_otaUp.active = true;
+  s_otaUp.total = info.size > 0 ? (size_t) info.size : 0;
+  uiOtaBegin("GitHub-Release wird geladen...");
+  LOG_I("GitHub-OTA gestartet: v%s (%d Bytes)", info.tag.c_str(), info.size);
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(30000);
+  http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+  if (!http.begin(client, info.url)) {
+    failOta("Download-Verbindung fehlgeschlagen");
+    return sendError(502, s_otaUp.error);
+  }
+  http.addHeader("User-Agent", String("BambuTagger-BuddySearch/") + BUDDYSEARCH_VERSION);
+  int code = http.GET();
+  if (code != 200) {
+    http.end();
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Download-Fehler (HTTP %d)", code);
+    failOta(msg);
+    return sendError(502, s_otaUp.error);
+  }
+  int contentSize = http.getSize();
+  if (s_otaUp.total == 0 && contentSize > 0) s_otaUp.total = (size_t) contentSize;
+  if (!Update.begin(s_otaUp.total > 0 ? s_otaUp.total : UPDATE_SIZE_UNKNOWN)) {
+    http.end();
+    failOta(Update.errorString());
+    return sendError(500, s_otaUp.error);
+  }
+  WiFiClient *stream = http.getStreamPtr();
+  uint8_t *buf = (uint8_t *) malloc(1024);
+  if (!buf) {
+    http.end();
+    Update.abort();
+    failOta("Speicherreservierung fehlgeschlagen");
+    return sendError(500, s_otaUp.error);
+  }
+  bool writeOk = true;
+  int lastPct = -1;
+  uint32_t t0 = millis();
+  while (http.connected() && (contentSize <= 0 || s_otaUp.written < (size_t) contentSize)) {
+    if ((uint32_t) (millis() - t0) > 180000UL) {
+      writeOk = false;
+      break;
+    }
+    int avail = stream->available();
+    if (avail > 0) {
+      int toRead = avail > 1024 ? 1024 : avail;
+      int n = stream->readBytes(buf, toRead);
+      if (n <= 0) break;
+      if (Update.write(buf, n) != (size_t) n) {
+        writeOk = false;
+        failOta(Update.errorString());
+        break;
+      }
+      s_otaUp.written += (size_t) n;
+      if (s_otaUp.total > 0) {
+        int pct = (int) (s_otaUp.written * 100 / s_otaUp.total);
+        if (pct > 99) pct = 99;
+        if (lastPct < 0 || pct / 5 != lastPct / 5) {
+          lastPct = pct;
+          char msg[64];
+          snprintf(msg, sizeof(msg), "Firmware wird geladen... %d%%", pct);
+          uiOtaProgress(pct, msg);
+        }
+      }
+    } else {
+      delay(2);
+    }
+    if (contentSize <= 0 && !http.connected()) break;
+  }
+  free(buf);
+  http.end();
+
+  if (!writeOk || s_otaUp.written == 0) {
+    Update.abort();
+    if (!s_otaUp.failed) failOta("Download abgebrochen");
+    return sendError(500, s_otaUp.error);
+  }
+  uiOtaProgress(98, "Firmware wird geprueft...");
+  if (!Update.end(true)) {
+    failOta(Update.errorString());
+    return sendError(500, s_otaUp.error);
+  }
+  s_otaUp.active = false;
+  s_otaUp.ok = true;
+  uiOtaProgress(100, "Update abgeschlossen! Neustart...");
+  DynamicJsonDocument doc(192);
+  doc["ok"] = true;
+  doc["tag"] = String("v") + info.tag;
+  doc["size"] = (uint32_t) s_otaUp.written;
+  sendJson(200, doc);
+  LOG_I("GitHub-OTA erfolgreich (v%s, %u Bytes) - Neustart in 1,5 s", info.tag.c_str(),
+        (unsigned) s_otaUp.written);
+  scheduleReboot(1500);
 }
 
 void handleOtaPost() {
@@ -769,6 +1010,8 @@ void setupRoutes() {
   server.on("/api/wifi/scan", HTTP_POST, handleWifiScan);
 
   server.on("/api/ota", HTTP_POST, handleOtaPost, handleOtaUpload);
+  server.on("/api/ota/check", HTTP_GET, handleOtaCheck);
+  server.on("/api/ota/github", HTTP_POST, handleOtaGithub);
   server.on("/api/system/reboot", HTTP_POST, handleReboot);
   server.on("/api/system/reset", HTTP_POST, handleReset);
 

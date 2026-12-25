@@ -49,8 +49,9 @@ void parseLocationInto(SpoolItem &sp) {
   if (!parseSpoolLocation(sp.location, shelf, row, col)) return;
   int shelfIdx = buddyFindShelfByName(shelf.c_str());
   if (shelfIdx < 0) return;
-  if (row < 1 || row > settings.rows || col < 1 || col > settings.cols) return;
-  sp.shelf = settings.shelves[shelfIdx].name;
+  const ShelfConfig &sh = settings.shelves[shelfIdx];
+  if (row < 1 || row > sh.rows || col < 1 || col > sh.cols) return;
+  sp.shelf = sh.name;
   sp.row = row;
   sp.col = col;
   sp.placed = true;
@@ -227,7 +228,13 @@ bool inventoryConfigured() {
   return strlen(settings.bambuddy_url) > 0 && strlen(settings.bambuddy_api_key) > 0;
 }
 
-int inventoryLedCount() { return buddyLedsPerShelf(); }
+int inventoryLedCount() {
+  int n = 0;
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    if (settings.shelves[i].enabled) n += buddyLedsPerShelf(settings.shelves[i]);
+  }
+  return n;
+}
 
 void inventoryFetch() {
   if (!s_mutex) inventoryBegin();

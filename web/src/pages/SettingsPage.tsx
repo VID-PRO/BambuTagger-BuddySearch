@@ -7,42 +7,25 @@ import { useBuddy } from '../lib/store';
 import type { ShelfConfig, WifiNetwork } from '../lib/types';
 
 const ALLOWED_LED_PINS = [10, 11, 12, 13, 17, 18];
+const MAX_LEDS_PER_SHELF = 300;
 
 function BambuddyCard() {
   const k = useBuddy();
   const cfg = k.config!.bambuddy;
   const [url, setUrl] = useState(cfg.url);
   const [apiKey, setApiKey] = useState('');
-  const [rows, setRows] = useState(String(cfg.rows));
-  const [cols, setCols] = useState(String(cfg.cols));
-  const [pps, setPps] = useState(String(cfg.pixelsPerSpool));
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setUrl(cfg.url);
-    setRows(String(cfg.rows));
-    setCols(String(cfg.cols));
-    setPps(String(cfg.pixelsPerSpool));
-  }, [cfg.url, cfg.rows, cfg.cols, cfg.pixelsPerSpool]);
-
-  const ledPerShelf = Math.max(0, Number(rows) * Number(cols) * Number(pps));
+  }, [cfg.url]);
 
   const save = async () => {
-    const r = Number(rows);
-    const c = Number(cols);
-    const p = Number(pps);
-    if (!Number.isInteger(r) || !Number.isInteger(c) || !Number.isInteger(p)) {
-      k.toast('Bitte ganze Zahlen für Reihen, Spalten und Pixel verwenden.', 'error');
-      return;
-    }
     setSaving(true);
     try {
       await k.saveBambuddy({
         url: url.trim(),
         apiKey: apiKey.trim() || undefined,
-        rows: r,
-        cols: c,
-        pixelsPerSpool: p,
       });
       setApiKey('');
     } finally {
@@ -53,7 +36,7 @@ function BambuddyCard() {
   return (
     <Card
       eyebrow="BAMBUDDY"
-      title="Bestand & Schrankaufbau"
+      title="Bestand & Verbindung"
       subtitle="Verbindung zu Bambuddy und Zuordnung der Spulenpositionen im Regal."
       action={<Badge tone={cfg.apiKeySet ? 'accent' : 'muted'} dot>{cfg.apiKeySet ? 'API-Key gesetzt' : 'Kein API-Key'}</Badge>}
     >
@@ -77,41 +60,11 @@ function BambuddyCard() {
           autoComplete="new-password"
           spellCheck={false}
         />
-        <div className="settings-inline-grid">
-          <TextField
-            label="Reihen"
-            type="number"
-            min={1}
-            max={12}
-            value={rows}
-            onChange={(e) => setRows(e.target.value)}
-            autoComplete="off"
-          />
-          <TextField
-            label="Spalten"
-            type="number"
-            min={1}
-            max={12}
-            value={cols}
-            onChange={(e) => setCols(e.target.value)}
-            autoComplete="off"
-          />
-          <TextField
-            label="Pixel / Spule"
-            type="number"
-            min={1}
-            max={8}
-            value={pps}
-            onChange={(e) => setPps(e.target.value)}
-            autoComplete="off"
-          />
-        </div>
       </div>
       <p className="field-hint">
-        Aktuelle Geometrie: <strong>{rows} × {cols}</strong> mit <strong>{pps}</strong> Pixeln pro Spule ={' '}
-        <strong>{Number.isFinite(ledPerShelf) ? ledPerShelf : '–'} LEDs pro Regal</strong>. Der Streifen startet oben
-        links und läuft im Zickzack (Reihe 1 links → rechts, Reihe 2 rechts → links, …). Die Geometrie gilt für alle
-        aktiven Regale.
+        Die Position einer Spule kommt aus Bambuddy im Format <strong>Regalname Row N Col M</strong> (z. B.{' '}
+        <code>Billy-01 Row 4 Col 1</code>). Regalnamen und Raster (Reihen, Spalten, Pixel pro Spule) werden pro Regal
+        unter <strong>LED-Band &amp; Regale</strong> konfiguriert.
       </p>
       <div className="hero-actions">
         <Button icon={<Save size={15} />} onClick={() => void save()} loading={saving}>
@@ -134,7 +87,22 @@ function BambuddyCard() {
 interface ShelfDraft {
   name: string;
   pin: string;
+  rows: string;
+  cols: string;
+  pps: string;
   enabled: boolean;
+}
+
+function draftSummary(sh: ShelfDraft): string {
+  const r = Number(sh.rows);
+  const c = Number(sh.cols);
+  const p = Number(sh.pps);
+  if (!Number.isInteger(r) || !Number.isInteger(c) || !Number.isInteger(p) || r < 1 || c < 1 || p < 1) {
+    return 'Raster unvollständig';
+  }
+  const leds = r * c * p;
+  if (leds > MAX_LEDS_PER_SHELF) return `${r}×${c}×${p} = ${leds} LEDs (zu viele)`;
+  return `${r}×${c}×${p} = ${leds} LEDs`;
 }
 
 function LedCard() {
@@ -143,20 +111,34 @@ function LedCard() {
   const [brightness, setBrightness] = useState(led.brightness);
   const [color, setColor] = useState(led.highlightColor);
   const [pulse, setPulse] = useState(led.pulse);
+  const [spoolColor, setSpoolColor] = useState(led.spoolColor);
   const [shelves, setShelves] = useState<ShelfDraft[]>(() =>
-    led.shelves.map((s) => ({ name: s.name, pin: String(s.pin), enabled: s.enabled })),
+    led.shelves.map((s) => ({
+      name: s.name,
+      pin: String(s.pin),
+      rows: String(s.rows),
+      cols: String(s.cols),
+      pps: String(s.pixelsPerSpool),
+      enabled: s.enabled,
+    })),
   );
-  const [statusEnabled, setStatusEnabled] = useState(led.statusLedEnabled);
-  const [statusPin, setStatusPin] = useState(String(led.statusLedPin));
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setBrightness(led.brightness);
     setColor(led.highlightColor);
     setPulse(led.pulse);
-    setShelves(led.shelves.map((s) => ({ name: s.name, pin: String(s.pin), enabled: s.enabled })));
-    setStatusEnabled(led.statusLedEnabled);
-    setStatusPin(String(led.statusLedPin));
+    setSpoolColor(led.spoolColor);
+    setShelves(
+      led.shelves.map((s) => ({
+        name: s.name,
+        pin: String(s.pin),
+        rows: String(s.rows),
+        cols: String(s.cols),
+        pps: String(s.pixelsPerSpool),
+        enabled: s.enabled,
+      })),
+    );
   }, [led]);
 
   const updateShelf = (index: number, patch: Partial<ShelfDraft>) => {
@@ -164,6 +146,14 @@ function LedCard() {
   };
 
   const enabledShelves = shelves.filter((s) => s.enabled).length;
+  const totalLeds = shelves.reduce((sum, sh) => {
+    if (!sh.enabled) return sum;
+    const r = Number(sh.rows);
+    const c = Number(sh.cols);
+    const p = Number(sh.pps);
+    if (!Number.isInteger(r) || !Number.isInteger(c) || !Number.isInteger(p)) return sum;
+    return sum + r * c * p;
+  }, 0);
 
   const save = async () => {
     if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
@@ -178,8 +168,28 @@ function LedCard() {
       const s = shelves[i];
       const name = s.name.trim();
       const pin = Number(s.pin);
+      const rows = Number(s.rows);
+      const cols = Number(s.cols);
+      const pps = Number(s.pps);
       if (!Number.isInteger(pin) || !ALLOWED_LED_PINS.includes(pin)) {
         k.toast(`Regal ${i + 1}: GPIO muss einer der freien Pins ${ALLOWED_LED_PINS.join(', ')} sein.`, 'error');
+        return;
+      }
+      if (!Number.isInteger(rows) || rows < 1 || rows > 12) {
+        k.toast(`Regal ${i + 1}: Reihen müssen zwischen 1 und 12 liegen.`, 'error');
+        return;
+      }
+      if (!Number.isInteger(cols) || cols < 1 || cols > 12) {
+        k.toast(`Regal ${i + 1}: Spalten müssen zwischen 1 und 12 liegen.`, 'error');
+        return;
+      }
+      if (!Number.isInteger(pps) || pps < 1 || pps > 8) {
+        k.toast(`Regal ${i + 1}: Pixel pro Spule müssen zwischen 1 und 8 liegen.`, 'error');
+        return;
+      }
+      const leds = rows * cols * pps;
+      if (leds > MAX_LEDS_PER_SHELF) {
+        k.toast(`Regal ${i + 1}: maximal ${MAX_LEDS_PER_SHELF} LEDs pro Regal (${rows}×${cols}×${pps} = ${leds}).`, 'error');
         return;
       }
       if (s.enabled) {
@@ -204,19 +214,10 @@ function LedCard() {
         pins.add(pin);
         active++;
       }
-      cleaned.push({ name, pin, enabled: s.enabled });
+      cleaned.push({ name, pin, enabled: s.enabled, rows, cols, pixelsPerSpool: pps });
     }
     if (active === 0) {
       k.toast('Mindestens ein Regal muss aktiviert sein.', 'error');
-      return;
-    }
-    const sPin = Number(statusPin);
-    if (!Number.isInteger(sPin) || !ALLOWED_LED_PINS.includes(sPin)) {
-      k.toast(`Status-LED: GPIO muss einer der freien Pins ${ALLOWED_LED_PINS.join(', ')} sein.`, 'error');
-      return;
-    }
-    if (statusEnabled && pins.has(sPin)) {
-      k.toast(`GPIO ${sPin} ist bereits einem Regal zugewiesen.`, 'error');
       return;
     }
     setSaving(true);
@@ -225,9 +226,8 @@ function LedCard() {
         brightness,
         highlightColor: color.toUpperCase(),
         pulse,
+        spoolColor,
         shelves: cleaned,
-        statusLedEnabled: statusEnabled,
-        statusLedPin: sPin,
       });
     } finally {
       setSaving(false);
@@ -238,10 +238,10 @@ function LedCard() {
     <Card
       eyebrow="WS2812B"
       title="LED-Band & Regale"
-      subtitle="Bis zu 4 Regale mit je einem eigenen WS2812B-Streifen – ein Daten-GPIO pro Regal."
+      subtitle="Bis zu 4 Regale mit je einem eigenen WS2812B-Streifen, eigenem GPIO und eigenem Raster."
       action={
-        <Badge tone={enabledShelves > 0 ? 'accent' : 'warning'} dot>
-          {enabledShelves} {enabledShelves === 1 ? 'Regal' : 'Regale'} · {enabledShelves * led.count} LEDs
+        <Badge tone={enabledShelves > 0 && totalLeds <= MAX_LEDS_PER_SHELF ? 'accent' : 'warning'} dot>
+          {enabledShelves} {enabledShelves === 1 ? 'Regal' : 'Regale'} · {totalLeds} LEDs
         </Badge>
       }
     >
@@ -265,7 +265,11 @@ function LedCard() {
               autoComplete="off"
             />
           </div>
-          <span className="field-hint">Beide Pixel einer gefundenen Spule leuchten in dieser Farbe.</span>
+          <span className="field-hint">
+            {spoolColor
+              ? 'Wird ignoriert, solange „LED in Spulenfarbe“ aktiv ist.'
+              : 'Alle Pixel einer gefundenen Spule leuchten in dieser Farbe.'}
+          </span>
         </div>
         <Slider
           label="Helligkeit"
@@ -283,72 +287,88 @@ function LedCard() {
           label="Fundstellen pulsieren"
           hint="Gefundene Spulen atmen sanft, damit sie im Schrank sofort auffallen."
         />
+        <Toggle
+          checked={spoolColor}
+          onChange={setSpoolColor}
+          label="LED in Spulenfarbe"
+          hint="Jede gefundene Spule leuchtet in ihrer eigenen Filamentfarbe statt in der Markierungsfarbe."
+        />
       </div>
 
       <div className="buddy-subhead">
-        <span className="field-label">Regale &amp; Daten-GPIOs</span>
+        <span className="field-label">Regale · GPIO &amp; Raster</span>
         <p className="field-hint">
-          Regalname = Präfix aus Bambuddy (z. B. „Billy-01“ aus „Billy-01 Row 4 Col 1“). Jedes aktive Regal bekommt
-          einen eigenen WS2812B-Streifen mit derselben Geometrie. Freie GPIOs am Sunton ESP32-8048S043:{' '}
+          Regalname = Präfix aus Bambuddy (z. B. „Billy-01“ aus „Billy-01 Row 4 Col 1“). Jedes aktive Regal hat einen
+          eigenen WS2812B-Streifen, ein eigenes Daten-GPIO und ein eigenes Raster (Reihen × Spalten × Pixel pro Spule,
+          maximal {MAX_LEDS_PER_SHELF} LEDs). Freie GPIOs am Sunton ESP32-8048S043:{' '}
           <strong>{ALLOWED_LED_PINS.join(', ')}</strong> (10–13 teilen sich den microSD-Slot, der hier nicht genutzt
           wird).
         </p>
       </div>
       <div className="buddy-shelf-list">
         {shelves.map((sh, i) => (
-          <div key={i} className={`buddy-shelf-row ${sh.enabled ? 'is-enabled' : ''}`}>
-            <label className="buddy-shelf-check">
-              <input
-                type="checkbox"
-                checked={sh.enabled}
-                onChange={(e) => updateShelf(i, { enabled: e.target.checked })}
-                aria-label={`Regal ${i + 1} aktivieren`}
+          <div key={i} className={`buddy-shelf-card ${sh.enabled ? 'is-enabled' : ''}`}>
+            <div className="buddy-shelf-card-head">
+              <label className="buddy-shelf-check">
+                <input
+                  type="checkbox"
+                  checked={sh.enabled}
+                  onChange={(e) => updateShelf(i, { enabled: e.target.checked })}
+                  aria-label={`Regal ${i + 1} aktivieren`}
+                />
+                <span>Regal {i + 1}</span>
+              </label>
+              <span className="buddy-shelf-summary">{draftSummary(sh)}</span>
+            </div>
+            <div className="buddy-shelf-fields">
+              <TextField
+                className="buddy-shelf-name"
+                label="Regalname"
+                value={sh.name}
+                onChange={(e) => updateShelf(i, { name: e.target.value })}
+                placeholder={`Billy-0${i + 1}`}
+                autoComplete="off"
+                spellCheck={false}
               />
-              <span>Regal {i + 1}</span>
-            </label>
-            <input
-              className="input"
-              value={sh.name}
-              onChange={(e) => updateShelf(i, { name: e.target.value })}
-              placeholder={`Billy-0${i + 1}`}
-              aria-label={`Regalname ${i + 1}`}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <label className="buddy-pin-field">
-              <span>GPIO</span>
-              <input
-                className="input buddy-pin-input"
+              <TextField
+                label="Reihen"
+                type="number"
+                min={1}
+                max={12}
+                value={sh.rows}
+                onChange={(e) => updateShelf(i, { rows: e.target.value })}
+                autoComplete="off"
+              />
+              <TextField
+                label="Spalten"
+                type="number"
+                min={1}
+                max={12}
+                value={sh.cols}
+                onChange={(e) => updateShelf(i, { cols: e.target.value })}
+                autoComplete="off"
+              />
+              <TextField
+                label="Pixel/Spule"
+                type="number"
+                min={1}
+                max={8}
+                value={sh.pps}
+                onChange={(e) => updateShelf(i, { pps: e.target.value })}
+                autoComplete="off"
+              />
+              <TextField
+                label="Daten-GPIO"
                 type="number"
                 min={0}
                 max={48}
                 value={sh.pin}
                 onChange={(e) => updateShelf(i, { pin: e.target.value })}
-                aria-label={`Daten-GPIO Regal ${i + 1}`}
                 autoComplete="off"
               />
-            </label>
+            </div>
           </div>
         ))}
-      </div>
-
-      <div className="buddy-status-grid">
-        <Toggle
-          checked={statusEnabled}
-          onChange={setStatusEnabled}
-          label="Optionale Status-LED (extern)"
-          hint="Der Sunton ESP32-8048S043 hat keine onboard WS2812. Eine externe WS2812B an einem freien GPIO zeigt Betriebszustand und Suchtreffer."
-        />
-        <TextField
-          label="Status-LED GPIO"
-          type="number"
-          min={0}
-          max={48}
-          value={statusPin}
-          onChange={(e) => setStatusPin(e.target.value)}
-          hint="Nur bei aktiver Status-LED relevant."
-          autoComplete="off"
-        />
       </div>
 
       <div className="hero-actions">
@@ -356,8 +376,7 @@ function LedCard() {
           LED-Einstellungen speichern
         </Button>
         <span className="muted small">
-          {enabledShelves} aktiv · {led.rows} × {led.cols} Zellen · {led.pixelsPerSpool} Pixel/Spule · {led.count} LEDs
-          pro Regal
+          {enabledShelves} aktiv · {totalLeds} LEDs gesamt
         </span>
       </div>
     </Card>
@@ -519,7 +538,7 @@ export function SettingsPage() {
             BuddySearch <span className="accent">einrichten.</span>
           </>
         }
-        lead="Bambuddy-Verbindung, Schrank-Geometrie, LED-Band und Netzwerk konfigurieren."
+        lead="Bambuddy-Verbindung, Regale mit eigenem Raster und LED-Band sowie Netzwerk konfigurieren."
       />
       {k.status.inventory.error && (
         <Callout tone="warning" title="Bambuddy-Zugriff prüfen">

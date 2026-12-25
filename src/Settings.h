@@ -18,16 +18,19 @@
 #define BUDDYSEARCH_SHELF_PIN_DFLT_1 18
 #define BUDDYSEARCH_SHELF_PIN_DFLT_2 11
 #define BUDDYSEARCH_SHELF_PIN_DFLT_3 12
-#define BUDDYSEARCH_STATUS_LED_PIN_DFLT 13
-#define BUDDYSEARCH_STATUS_LED_DFLT false
 
 struct ShelfConfig {
   char name[32];
   int led_pin;
   bool enabled;
+  int rows;
+  int cols;
+  int pixels_per_spool;
 
-  ShelfConfig(const char *n = "", int p = BUDDYSEARCH_DEFAULT_LED_PIN, bool e = false)
-      : led_pin(p), enabled(e) {
+  ShelfConfig(const char *n = "", int p = BUDDYSEARCH_DEFAULT_LED_PIN, bool e = false,
+              int r = BUDDYSEARCH_DEFAULT_ROWS, int c = BUDDYSEARCH_DEFAULT_COLS,
+              int pps = BUDDYSEARCH_DEFAULT_PIXELS)
+      : led_pin(p), enabled(e), rows(r), cols(c), pixels_per_spool(pps) {
     if (n) {
       strncpy(name, n, sizeof(name) - 1);
       name[sizeof(name) - 1] = '\0';
@@ -53,11 +56,8 @@ struct BuddySettings {
   // Bambuddy backend + cabinet layout
   char bambuddy_url[160] = "";
   char bambuddy_api_key[160] = "";
-  int rows = BUDDYSEARCH_DEFAULT_ROWS;
-  int cols = BUDDYSEARCH_DEFAULT_COLS;
-  int pixels_per_spool = BUDDYSEARCH_DEFAULT_PIXELS;
 
-  // Up to 4 shelves, one WS2812B GPIO per shelf.
+  // Up to 4 shelves, one WS2812B GPIO and one raster geometry per shelf.
   ShelfConfig shelves[BUDDYSEARCH_MAX_SHELVES] = {
       {"Billy-01", BUDDYSEARCH_SHELF_PIN_DFLT_0, true},
       {"Billy-02", BUDDYSEARCH_SHELF_PIN_DFLT_1, false},
@@ -69,10 +69,7 @@ struct BuddySettings {
   uint8_t brightness = 75;             // 0..100 %
   char highlight_color[8] = "#00E676";
   bool pulse = true;
-
-  // Optional external WS2812B status LED (no onboard RGB LED on the Sunton board).
-  bool status_led_enabled = BUDDYSEARCH_STATUS_LED_DFLT;
-  int status_led_pin = BUDDYSEARCH_STATUS_LED_PIN_DFLT;
+  bool spool_color = false;            // use each spool's own filament colour
 };
 
 extern BuddySettings settings;
@@ -82,7 +79,7 @@ void settingsLoad();
 void settingsSave();
 void settingsReset();
 
-int buddyLedsPerShelf();
+int buddyLedsPerShelf(const ShelfConfig &sh);
 int buddyEnabledShelves();
 // Returns the enabled shelf index matching name (case-insensitive), or -1.
 int buddyFindShelfByName(const char *name);
