@@ -1,0 +1,70 @@
+name: Build Firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    env:
+      BUDDYSEARCH_VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: pip install "platformio>=6.2"
+
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Embed web assets
+        run: python scripts/embed_web.py
+
+      - name: Build firmware
+        run: pio run -e esp32s3
+
+      - name: Prepare artifacts
+        run: |
+          mkdir -p dist
+          cp .pio/build/esp32s3/firmware.bin dist/firmware.bin
+          cp .pio/build/esp32s3/firmware.bin dist/BambuTagger-BuddySearch.bin
+          sha256sum dist/*
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BambuTagger-BuddySearch-firmware
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attach firmware to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/firmware.bin dist/BambuTagger-BuddySearch.bin --clobber

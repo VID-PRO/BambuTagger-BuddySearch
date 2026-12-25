@@ -1,0 +1,304 @@
+#include "Inventory.h"
+
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <WiFi.h>
+#include <ctype.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "Settings.h"
+#include "logbuf.h"
+
+namespace {
+
+SemaphoreHandle_t s_mutex = nullptr;
+std::vector<SpoolItem> s_spools;
+bool s_loaded = false;
+bool s_loading = false;
+std::string s_error;
+uint32_t s_generation = 0;
+uint32_t s_updated_ms = 0;
+std::string s_query;
+uint32_t s_search_generation = 0;
+std::vector<int> s_matched;
+
+std::string trim(const std::string &s) {
+  size_t a = 0, b = s.size();
+  while (a < b && (isspace((unsigned char) s[a]))) a++;
+  while (b > a && (isspace((unsigned char) s[b - 1]))) b--;
+  return s.substr(a, b - a);
+}
+
+std::string lower(std::string s) {
+  for (char &c : s) c = (char) tolower((unsigned char) c);
+  return s;
+}
+
+void parseLocationInto(SpoolItem &sp) {
+  sp.shelf.clear();
+  sp.row = 0;
+  sp.col = 0;
+  sp.placed = false;
+  std::string shelf;
+  int row = 0, col = 0;
+  if (!parseSpoolLocation(sp.location, shelf, row, col)) return;
+  sp.shelf = shelf;
+  if (!shelf.empty() && lower(shelf) != lower(settings.shelf_name)) return;
+  if (row < 1 || row > settings.rows || col < 1 || col > settings.cols) return;
+  sp.row = row;
+  sp.col = col;
+  sp.placed = true;
+}
+
+std::vector<std::string> splitTokens(const std::string &query) {
+  std::vector<std::string> out;
+  std::string cur;
+  for (char c : lower(query)) {
+    if (isspace((unsigned char) c)) {
+      if (!cur.empty()) {
+        out.push_back(cur);
+        cur.clear();
+      }
+    } else {
+      cur += c;
+    }
+  }
+  if (!cur.empty()) out.push_back(cur);
+  return out;
+}
+
+std::string spoolHaystack(const SpoolItem &sp) {
+  std::string h;
+  h.reserve(160);
+  h += "#" + std::to_string(sp.id) + " ";
+  h += std::to_string(sp.id) + " ";
+  h += sp.material + " " + sp.subtype + " " + sp.brand + " " + sp.color_name + " " +
+       sp.color_hex + " " + sp.location + " " + sp.shelf + " ";
+  if (sp.placed) {
+    h += "row " + std::to_string(sp.row) + " col " + std::to_string(sp.col) + " ";
+  }
+  return lower(h);
+}
+
+std::vector<int> computeMatches(const std::vector<SpoolItem> &spools, const std::string &query) {
+  std::vector<int> ids;
+  std::string q = trim(query);
+  if (q.empty()) return ids;
+  std::vector<std::string> tokens = splitTokens(q);
+  for (const auto &sp : spools) {
+    std::string hay = spoolHaystack(sp);
+    bool all = true;
+    for (const auto &tok : tokens) {
+      if (hay.find(tok) == std::string::npos) {
+        all = false;
+        break;
+      }
+    }
+    if (all) ids.push_back(sp.id);
+  }
+  return ids;
+}
+
+}  // namespace
+
+bool parseSpoolLocation(const std::string &location, std::string &shelf, int &row, int &col) {
+  shelf.clear();
+  row = 0;
+  col = 0;
+  std::string raw = location;
+  if (raw.empty()) return false;
+  std::string low = lower(raw);
+  size_t rp = low.find("row");
+  size_t cp = low.find("col");
+  if (rp == std::string::npos || cp == std::string::npos) return false;
+
+  // Read the first integer after each keyword.
+  auto readIntAfter = [&](size_t pos, int &out) -> bool {
+    size_t p = pos + 3;
+    while (p < low.size() && !isdigit((unsigned char) low[p])) {
+      if (isalpha((unsigned char) low[p])) return false;
+      p++;
+    }
+    if (p >= low.size()) return false;
+    int v = 0;
+    while (p < low.size() && isdigit((unsigned char) low[p])) {
+      v = v * 10 + (low[p] - '0');
+      if (v > 999) return false;
+      p++;
+    }
+    out = v;
+    return true;
+  };
+
+  if (!readIntAfter(rp, row) || !readIntAfter(cp, col)) return false;
+  if (row <= 0 || col <= 0) return false;
+
+  size_t first = rp < cp ? rp : cp;
+  shelf = trim(raw.substr(0, first));
+  // Remove a dangling separator before "Row"/"Col".
+  while (!shelf.empty() && (shelf.back() == '-' || shelf.back() == ',' || shelf.back() == ' ')) {
+    shelf.pop_back();
+  }
+  return true;
+}
+
+int cellFirstLed(int row, int col, int rows, int cols, int pixelsPerSpool) {
+  (void) rows;
+  if (row < 1 || col < 1 || col > cols || pixelsPerSpool < 1) return -1;
+  int r = row - 1;
+  int c = col - 1;
+  int colOrder = (r % 2 == 0) ? c : (cols - 1 - c);
+  int cellOrder = r * cols + colOrder;
+  return cellOrder * pixelsPerSpool;
+}
+
+void inventoryBegin() {
+  if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
+}
+
+bool inventoryConfigured() {
+  return strlen(settings.bambuddy_url) > 0 && strlen(settings.bambuddy_api_key) > 0;
+}
+
+int inventoryLedCount() { return buddyLedCount(); }
+
+void inventoryFetch() {
+  if (!s_mutex) inventoryBegin();
+  if (!inventoryConfigured()) {
+    if (s_mutex && xSemaphoreTake(s_mutex, portMAX_DELAY) == pdTRUE) {
+      s_loaded = false;
+      s_loading = false;
+      s_error = "Bambuddy-URL oder API-Key nicht konfiguriert";
+      xSemaphoreGive(s_mutex);
+    }
+    return;
+  }
+
+  if (s_mutex && xSemaphoreTake(s_mutex, portMAX_DELAY) == pdTRUE) {
+    s_loading = true;
+    xSemaphoreGive(s_mutex);
+  }
+
+  String base = settings.bambuddy_url;
+  while (base.endsWith("/")) base.remove(base.length() - 1);
+  String url = base + "/api/v1/inventory/spools";
+
+  HTTPClient http;
+  std::vector<SpoolItem> parsed;
+  std::string error;
+  bool ok = false;
+  DynamicJsonDocument doc(65536);
+  doc.clear();
+
+  http.setTimeout(8000);
+  http.setConnectTimeout(4000);
+  if (!http.begin(url)) {
+    error = "HTTP-Client konnte nicht gestartet werden";
+  } else {
+    http.addHeader("X-API-Key", settings.bambuddy_api_key);
+    http.addHeader("Accept", "application/json");
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+      error = "Bambuddy antwortete mit HTTP " + std::to_string(code);
+    } else {
+      DeserializationError err = deserializeJson(doc, http.getStream());
+      if (err) {
+        error = std::string("JSON-Fehler: ") + err.c_str();
+      } else if (!doc.is<JsonArray>()) {
+        error = "Unerwartete Antwort von Bambuddy";
+      } else {
+        JsonArray arr = doc.as<JsonArray>();
+        for (size_t i = 0; i < arr.size(); i++) {
+          JsonObject obj = arr[i];
+          SpoolItem sp;
+          sp.id = obj["id"] | 0;
+          if (sp.id <= 0) continue;
+          sp.material = obj["material"] | "";
+          sp.subtype = obj["subtype"] | "";
+          sp.brand = obj["brand"] | "";
+          sp.color_name = obj["color_name"] | "";
+          const char *rgba = obj["rgba"] | "";
+          if (rgba && strlen(rgba) >= 6) {
+            char hex[7];
+            for (int i = 0; i < 6; i++) hex[i] = (char) toupper((unsigned char) rgba[i]);
+            hex[6] = '\0';
+            sp.color_hex = hex;
+          }
+          const char *loc = obj["storage_location"];
+          if (loc) sp.location = loc;
+          parseLocationInto(sp);
+          parsed.push_back(std::move(sp));
+        }
+        ok = true;
+      }
+    }
+    http.end();
+  }
+
+  int loadedCount = (int) parsed.size();
+  int matchedCount = 0;
+  if (s_mutex && xSemaphoreTake(s_mutex, portMAX_DELAY) == pdTRUE) {
+    s_loading = false;
+    if (ok) {
+      s_spools = std::move(parsed);
+      s_loaded = true;
+      s_error.clear();
+      s_generation++;
+      s_updated_ms = millis();
+      s_matched = computeMatches(s_spools, s_query);
+      matchedCount = (int) s_matched.size();
+    } else {
+      s_error = error.empty() ? "Bambuddy nicht erreichbar" : error;
+    }
+    xSemaphoreGive(s_mutex);
+  }
+  if (ok) {
+    LOG_I("Bambuddy: %d Spulen geladen, %d markiert", loadedCount, matchedCount);
+  } else {
+    LOG_W("Bambuddy-Abruf fehlgeschlagen: %s", error.c_str());
+  }
+}
+
+void inventorySetSearch(const std::string &query) {
+  if (!s_mutex) inventoryBegin();
+  if (!s_mutex) return;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  s_query = trim(query);
+  s_search_generation++;
+  s_matched = computeMatches(s_spools, s_query);
+  xSemaphoreGive(s_mutex);
+  LOG_I("Suche '%s': %u Treffer", s_query.c_str(), (unsigned) s_matched.size());
+}
+
+void inventoryClearSearch() {
+  if (!s_mutex) inventoryBegin();
+  if (!s_mutex) return;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  s_query.clear();
+  s_search_generation++;
+  s_matched.clear();
+  xSemaphoreGive(s_mutex);
+}
+
+InventorySnapshot inventorySnapshot() {
+  InventorySnapshot out;
+  out.configured = inventoryConfigured();
+  if (!s_mutex) inventoryBegin();
+  if (!s_mutex) return out;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  out.loaded = s_loaded;
+  out.loading = s_loading;
+  out.error = s_error;
+  out.generation = s_generation;
+  out.updated_ms = s_updated_ms;
+  out.spools = s_spools;
+  out.query = s_query;
+  out.search_active = !s_query.empty();
+  out.search_generation = s_search_generation;
+  out.matched_ids = s_matched;
+  xSemaphoreGive(s_mutex);
+  return out;
+}
