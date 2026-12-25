@@ -37,6 +37,7 @@ void inventoryBegin();
 bool inventoryConfigured();
 void inventoryFetch();
 void inventoryRequestRefresh();
+void inventoryReapplyLayout();
 bool inventoryConsumeRefreshRequest();
 void inventorySetSearch(const std::string &query);
 void inventoryClearSearch();

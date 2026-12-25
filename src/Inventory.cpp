@@ -218,6 +218,33 @@ void inventoryBegin() {
 
 void inventoryRequestRefresh() { s_refreshRequested = true; }
 
+// Re-evaluates the stored spool locations against the current shelf layout
+// (enabled flags, names, rows/cols) without contacting Bambuddy again.
+void inventoryReapplyLayout() {
+  if (!s_mutex) inventoryBegin();
+  if (!s_mutex) return;
+  bool changed = false;
+  int placed = 0;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  for (auto &sp : s_spools) {
+    std::string oldShelf = sp.shelf;
+    int oldRow = sp.row;
+    int oldCol = sp.col;
+    bool oldPlaced = sp.placed;
+    parseLocationInto(sp);
+    if (sp.placed) placed++;
+    if (oldShelf != sp.shelf || oldRow != sp.row || oldCol != sp.col || oldPlaced != sp.placed) {
+      changed = true;
+    }
+  }
+  if (changed) {
+    s_generation++;
+    s_matched = computeMatches(s_spools, s_query);
+  }
+  xSemaphoreGive(s_mutex);
+  if (changed) LOG_I("Regal-Layout auf Bestand angewendet (%d platziert)", placed);
+}
+
 bool inventoryConsumeRefreshRequest() {
   if (!s_refreshRequested) return false;
   s_refreshRequested = false;

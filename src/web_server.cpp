@@ -45,7 +45,6 @@ struct OtaUploadState {
 // flash erase/write pauses the cache that also feeds the PSRAM RGB framebuffer,
 // which would otherwise cause visible scanout glitches during the update.
 constexpr size_t kOtaMaxImage = 0x400000;  // 4 MB OTA app slot
-constexpr uint8_t kDisplayBacklight = 200;
 
 uint8_t *s_otaImage = nullptr;
 size_t s_otaImageLen = 0;
@@ -87,7 +86,7 @@ bool writeImageToFlash(const uint8_t *img, size_t len, char *errOut, size_t errO
     return false;
   }
   uiOtaProgress(98, "Firmware wird geschrieben...");
-  lcd.setBrightness(0);  // hide RGB scanout glitches while flash writes pause the cache
+  displayBacklightBlank();  // hide RGB scanout glitches while flash writes pause the cache
   LOG_I("OTA: schreibe %u Bytes in den Flash (Display bleibt kurz aus)", (unsigned) len);
   const size_t chunk = 4096;
   size_t off = 0;
@@ -97,14 +96,14 @@ bool writeImageToFlash(const uint8_t *img, size_t len, char *errOut, size_t errO
     if (Update.write((uint8_t *) (img + off), n) != n) {
       setErr("Schreiben in den Flash fehlgeschlagen.");
       Update.abort();
-      lcd.setBrightness(kDisplayBacklight);
+      displayBacklightRestore();
       return false;
     }
     off += n;
   }
   if (!Update.end(true)) {
     setErr("Update-Abschluss fehlgeschlagen.");
-    lcd.setBrightness(kDisplayBacklight);
+    displayBacklightRestore();
     return false;
   }
   return true;
@@ -558,11 +557,17 @@ void handlePutLed() {
                  strcasecmp(next.highlight_color, settings.highlight_color) != 0 || shelvesChanged;
   if (changed) {
     settings = next;
+    // Keep the backlight off for the whole apply cycle: flash write, layout
+    // update and the synchronous LVGL page rebuild/flush. This prevents any
+    // partial RGB scanout during the rebuild from being visible as flicker.
+    displayBacklightBlank();
     settingsSave();
     LOG_I("LED-Konfiguration gespeichert (%d Regal(e), Helligkeit %u%%, Farbe %s, Spulenfarbe %s, Puls %s)",
           buddyEnabledShelves(), settings.brightness, settings.highlight_color,
           settings.spool_color ? "an" : "aus", settings.pulse ? "an" : "aus");
-    if (shelvesChanged) inventoryRequestRefresh();
+    if (shelvesChanged) inventoryReapplyLayout();
+    uiApplySettingsNow();
+    displayBacklightRestore();
   }
   DynamicJsonDocument doc(6144);
   fillConfigResponse(doc, false);

@@ -14,6 +14,7 @@
 #include "../BuddyLeds.h"
 #include "../Inventory.h"
 #include "../Settings.h"
+#include "../display/display_driver.h"
 #include "../logbuf.h"
 #include "icon_search_help.h"
 #include "logo_small.h"
@@ -103,6 +104,8 @@ uint32_t s_dataVersion = 1;
 uint32_t s_pageVersion[4] = {0, 0, 0, 0};
 bool s_pageDirty[4] = {true, true, true, true};
 uint32_t s_lastSig = 0;
+bool s_settingsDirty = false;
+uint32_t s_lastSettingsHash = 0;
 uint32_t s_lastTickMs = 0;
 uint32_t s_lastPollMs = 0;
 uint32_t s_lastStatusTickMs = 0;
@@ -1558,7 +1561,11 @@ void pollState() {
     while (*s) mix((uint8_t) *s++);
     mix(0x1E);
   };
-  mix(hashSettings());
+  uint32_t settingsHash = hashSettings();
+  bool settingsChanged = s_lastSettingsHash != 0 && settingsHash != s_lastSettingsHash;
+  s_lastSettingsHash = settingsHash;
+  if (settingsChanged) s_settingsDirty = true;
+  mix(settingsHash);
   mix(snap.generation);
   mix(snap.search_generation);
   mix(snap.loading ? 1 : 0);
@@ -1629,6 +1636,19 @@ void buildOtaOverlay(lv_obj_t *scr) {
 }  // namespace
 
 // ---- Public API ------------------------------------------------------------
+void uiApplySettingsNow() {
+  uint32_t now = millis();
+  lv_tick_inc(now - s_lastTickMs);
+  s_lastTickMs = now;
+  pollState();
+  if (s_pageDirty[s_activeTab] || s_pageVersion[s_activeTab] != s_dataVersion) {
+    rebuildPage(s_activeTab);
+  }
+  lv_timer_handler();
+  s_settingsDirty = false;
+  delay(2);
+}
+
 void uiOtaBegin(const char *msg) {
   if (!s_otaOverlay) return;
   if (s_otaBar) lv_bar_set_value(s_otaBar, 0, LV_ANIM_OFF);
@@ -1803,6 +1823,8 @@ void uiBegin() {
   s_lastInvGen = 0;
   s_dataVersion = 1;
   s_lastSig = 0;
+  s_settingsDirty = false;
+  s_lastSettingsHash = hashSettings();
   s_pageDirty[0] = s_pageDirty[1] = s_pageDirty[2] = s_pageDirty[3] = true;
   s_pageVersion[0] = s_pageVersion[1] = s_pageVersion[2] = s_pageVersion[3] = 0;
   s_lastTickMs = millis();
@@ -1856,11 +1878,24 @@ void uiLoop() {
     }
   }
 
+  bool hiddenRender = false;
   if (s_pageDirty[s_activeTab] || s_pageVersion[s_activeTab] != s_dataVersion) {
-    rebuildPage(s_activeTab);
+    if (s_settingsDirty) {
+      // A settings change requires rebuilding the page. LVGL flushes the new
+      // page in strips; keep the backlight off until the full frame is in the
+      // framebuffer so the scanout never shows a half-updated page.
+      displayBacklightBlank();
+      rebuildPage(s_activeTab);
+      lv_timer_handler();
+      s_settingsDirty = false;
+      displayBacklightRestore();
+      hiddenRender = true;
+    } else {
+      rebuildPage(s_activeTab);
+    }
   }
 
-  lv_timer_handler();
+  if (!hiddenRender) lv_timer_handler();
   if (s_uiRebootAt != 0 && (int32_t) (millis() - s_uiRebootAt) >= 0) {
     s_uiRebootAt = 0;
     delay(80);

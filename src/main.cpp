@@ -20,8 +20,10 @@
 #include "web_assets.h"
 #include "web_server.h"
 
-// Global LovyanGFX instance (extern in display_driver.h).
+// Global LCD instance (extern in display_driver.h).
 LGFX lcd;
+bool g_displayReady = false;
+int g_backlightBlankCount = 0;
 
 namespace {
 
@@ -102,6 +104,7 @@ void setup() {
 
   // Display driver + LVGL + GT911 touch (shares Console's touch calibration).
   display_init();
+  g_displayReady = true;
   boostRgbDmaPriority();
   touch_cal_load();
   if (!touch_cal_has()) {

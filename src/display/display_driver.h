@@ -432,6 +432,27 @@ public:
 
 // ── Global LCD instance ───────────────────────────────────────
 extern LGFX lcd;
+// Set by setup() once the panel/backlight PWM is initialised, so early calls
+// (e.g. settingsLoad before display_init) never touch uninitialised hardware.
+extern bool g_displayReady;
+extern int g_backlightBlankCount;
+
+#define LCD_BACKLIGHT_DEFAULT 200
+
+// Backlight control used to hide unavoidable RGB scanout glitches while flash
+// writes pause the cache (settings persistence, OTA image write) or while a
+// complete page is rebuilt. Supports nesting via a suspend counter so only the
+// outermost suspend/resume pair actually switches the backlight.
+inline void displayBacklightBlank() {
+  if (!g_displayReady) return;
+  if (g_backlightBlankCount++ == 0) lcd.setBrightness(0);
+}
+inline void displayBacklightRestore() {
+  if (!g_displayReady) return;
+  if (g_backlightBlankCount > 0 && --g_backlightBlankCount == 0) {
+    lcd.setBrightness(LCD_BACKLIGHT_DEFAULT);
+  }
+}
 
 // ── LVGL draw buffers ─────────────────────────────────────────
 // Two buffers of 40 lines each: 800×40×2 = 64 KB total — fits in internal RAM.
@@ -477,7 +498,7 @@ inline void display_init() {
     bool init_ok = lcd.init();
     log_i("lcd.init() = %s", init_ok ? "OK" : "FAILED");
     lcd.setRotation(0);
-    lcd.setBrightness(200);
+    lcd.setBrightness(LCD_BACKLIGHT_DEFAULT);
     lcd.setColorDepth(16);
 
     lv_init();

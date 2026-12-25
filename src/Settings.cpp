@@ -5,6 +5,8 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "display/display_driver.h"
+
 BuddySettings settings;
 
 namespace {
@@ -147,13 +149,19 @@ void settingsSave() {
   }
 
   if (!s_fsReady) return;
+  // LittleFS erases/writes the flash block; during that time the cache and the
+  // shared PSRAM path pause, which would tear/flicker the RGB panel. Blank the
+  // backlight for the short write so the glitch stays invisible.
+  displayBacklightBlank();
   File f = LittleFS.open("/settings.json", "w");
   if (!f) {
+    displayBacklightRestore();
     Serial.println("[W] Failed to open /settings.json for writing");
     return;
   }
   serializeJson(doc, f);
   f.close();
+  displayBacklightRestore();
 }
 
 void settingsLoad() {

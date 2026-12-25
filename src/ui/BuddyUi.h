@@ -9,3 +9,8 @@ void uiLoop();
 void uiOtaBegin(const char *msg);
 void uiOtaProgress(int percent, const char *msg);
 void uiOtaEnd();
+
+// Synchronously polls state, rebuilds the active page and flushes LVGL. Used
+// by the web handler while the backlight is blanked so settings changes are
+// fully rendered before the screen becomes visible again.
+void uiApplySettingsNow();
