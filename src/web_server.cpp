@@ -15,6 +15,7 @@
 #include "Inventory.h"
 #include "NetworkManager.h"
 #include "Settings.h"
+#include "display/display_driver.h"
 #include "logbuf.h"
 #include "ui/BuddyUi.h"
 #include "version.h"
@@ -38,6 +39,76 @@ struct OtaUploadState {
   size_t written = 0;
   size_t total = 0;
 } s_otaUp;
+
+// OTA images are first collected completely in PSRAM. Only after the network
+// transfer has finished is the flash written in one go with the backlight off:
+// flash erase/write pauses the cache that also feeds the PSRAM RGB framebuffer,
+// which would otherwise cause visible scanout glitches during the update.
+constexpr size_t kOtaMaxImage = 0x400000;  // 4 MB OTA app slot
+constexpr uint8_t kDisplayBacklight = 200;
+
+uint8_t *s_otaImage = nullptr;
+size_t s_otaImageLen = 0;
+size_t s_otaImageCap = 0;
+
+void otaImageFree() {
+  if (s_otaImage) free(s_otaImage);
+  s_otaImage = nullptr;
+  s_otaImageLen = 0;
+  s_otaImageCap = 0;
+}
+
+bool otaImageReserve(size_t need) {
+  if (need <= s_otaImageCap) return true;
+  if (need > kOtaMaxImage) return false;
+  size_t cap = s_otaImageCap ? s_otaImageCap : 262144;
+  while (cap < need) cap *= 2;
+  if (cap > kOtaMaxImage) cap = kOtaMaxImage;
+  uint8_t *p = (uint8_t *) heap_caps_realloc(s_otaImage, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!p) return false;
+  s_otaImage = p;
+  s_otaImageCap = cap;
+  return true;
+}
+
+bool writeImageToFlash(const uint8_t *img, size_t len, char *errOut, size_t errOutLen) {
+  auto setErr = [&](const char *fallback) {
+    if (!errOut || errOutLen == 0) return;
+    const char *e = Update.errorString();
+    strlcpy(errOut, (e && e[0]) ? e : fallback, errOutLen);
+  };
+  if (errOut && errOutLen) errOut[0] = '\0';
+  if (len == 0) {
+    if (errOut && errOutLen) strlcpy(errOut, "Die Firmware-Datei ist leer.", errOutLen);
+    return false;
+  }
+  if (!Update.begin(len)) {
+    setErr("Update konnte nicht gestartet werden.");
+    return false;
+  }
+  uiOtaProgress(98, "Firmware wird geschrieben...");
+  lcd.setBrightness(0);  // hide RGB scanout glitches while flash writes pause the cache
+  LOG_I("OTA: schreibe %u Bytes in den Flash (Display bleibt kurz aus)", (unsigned) len);
+  const size_t chunk = 4096;
+  size_t off = 0;
+  while (off < len) {
+    size_t n = len - off;
+    if (n > chunk) n = chunk;
+    if (Update.write((uint8_t *) (img + off), n) != n) {
+      setErr("Schreiben in den Flash fehlgeschlagen.");
+      Update.abort();
+      lcd.setBrightness(kDisplayBacklight);
+      return false;
+    }
+    off += n;
+  }
+  if (!Update.end(true)) {
+    setErr("Update-Abschluss fehlgeschlagen.");
+    lcd.setBrightness(kDisplayBacklight);
+    return false;
+  }
+  return true;
+}
 
 void scheduleReboot(uint32_t delayMs) {
   s_rebootAt = millis() + delayMs;
@@ -592,12 +663,17 @@ void handleOtaUpload() {
   switch (up.status) {
     case UPLOAD_FILE_START: {
       memset(&s_otaUp, 0, sizeof(s_otaUp));
+      otaImageFree();
       s_otaUp.active = true;
       s_lastUploadPct = -1;
       int contentLen = server.clientContentLength();
       s_otaUp.total = contentLen > 600 ? (size_t) contentLen - 400 : 0;
-      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
-        failOta(Update.errorString());
+      if (contentLen > (int) kOtaMaxImage) {
+        failOta("Die Firmware-Datei ist zu gross.");
+        return;
+      }
+      if (!otaImageReserve(contentLen > 0 ? (size_t) contentLen : 262144)) {
+        failOta("Nicht genug PSRAM fuer die Firmware-Datei.");
         return;
       }
       uiOtaBegin("Firmware wird empfangen...");
@@ -606,13 +682,14 @@ void handleOtaUpload() {
     }
     case UPLOAD_FILE_WRITE: {
       if (!s_otaUp.active || s_otaUp.failed) return;
-      size_t written = Update.write(up.buf, up.currentSize);
-      if (written != up.currentSize) {
-        Update.abort();
-        failOta(Update.errorString());
+      if (!otaImageReserve(s_otaImageLen + up.currentSize)) {
+        otaImageFree();
+        failOta("Die Firmware-Datei ist zu gross.");
         return;
       }
-      s_otaUp.written += written;
+      memcpy(s_otaImage + s_otaImageLen, up.buf, up.currentSize);
+      s_otaImageLen += up.currentSize;
+      s_otaUp.written = s_otaImageLen;
       if (s_otaUp.total > 0) {
         int pct = (int) (s_otaUp.written * 100 / s_otaUp.total);
         if (pct > 99) pct = 99;
@@ -628,28 +705,33 @@ void handleOtaUpload() {
     case UPLOAD_FILE_END: {
       s_otaUp.completed = true;
       if (s_otaUp.failed) {
-        Update.abort();
+        otaImageFree();
         s_otaUp.active = false;
         return;
       }
-      if (s_otaUp.written == 0) {
-        Update.abort();
+      if (s_otaImageLen == 0) {
+        otaImageFree();
         failOta("Die Firmware-Datei ist leer.");
         return;
       }
-      if (!Update.end(true)) {
-        failOta(Update.errorString());
+      char err[96];
+      size_t len = s_otaImageLen;
+      bool ok = writeImageToFlash(s_otaImage, len, err, sizeof(err));
+      otaImageFree();
+      if (!ok) {
+        failOta(err);
         return;
       }
+      s_otaUp.written = len;
       s_otaUp.active = false;
       s_otaUp.ok = true;
       uiOtaProgress(100, "Update abgeschlossen! Neustart...");
-      LOG_I("OTA-Abbild geschrieben (%u Bytes)", (unsigned) s_otaUp.written);
+      LOG_I("OTA-Abbild geschrieben (%u Bytes)", (unsigned) len);
       break;
     }
     case UPLOAD_FILE_ABORTED: {
       s_otaUp.completed = true;
-      Update.abort();
+      otaImageFree();
       if (!s_otaUp.failed) failOta("Upload wurde abgebrochen.");
       break;
     }
@@ -819,23 +901,32 @@ void handleOtaGithub() {
   }
   int contentSize = http.getSize();
   if (s_otaUp.total == 0 && contentSize > 0) s_otaUp.total = (size_t) contentSize;
-  if (!Update.begin(s_otaUp.total > 0 ? s_otaUp.total : UPDATE_SIZE_UNKNOWN)) {
+  if ((contentSize > 0 && (size_t) contentSize > kOtaMaxImage) ||
+      (s_otaUp.total > kOtaMaxImage)) {
     http.end();
-    failOta(Update.errorString());
+    failOta("Die Firmware-Datei ist zu gross.");
+    return sendError(502, s_otaUp.error);
+  }
+  otaImageFree();
+  size_t reserveBytes = contentSize > 0 ? (size_t) contentSize
+                       : (s_otaUp.total > 0 ? s_otaUp.total : 262144);
+  if (!otaImageReserve(reserveBytes)) {
+    http.end();
+    failOta("Nicht genug PSRAM fuer die Firmware-Datei.");
     return sendError(500, s_otaUp.error);
   }
   WiFiClient *stream = http.getStreamPtr();
   uint8_t *buf = (uint8_t *) malloc(1024);
   if (!buf) {
     http.end();
-    Update.abort();
+    otaImageFree();
     failOta("Speicherreservierung fehlgeschlagen");
     return sendError(500, s_otaUp.error);
   }
   bool writeOk = true;
   int lastPct = -1;
   uint32_t t0 = millis();
-  while (http.connected() && (contentSize <= 0 || s_otaUp.written < (size_t) contentSize)) {
+  while (http.connected() && (contentSize <= 0 || s_otaImageLen < (size_t) contentSize)) {
     if ((uint32_t) (millis() - t0) > 180000UL) {
       writeOk = false;
       break;
@@ -845,12 +936,14 @@ void handleOtaGithub() {
       int toRead = avail > 1024 ? 1024 : avail;
       int n = stream->readBytes(buf, toRead);
       if (n <= 0) break;
-      if (Update.write(buf, n) != (size_t) n) {
+      if (!otaImageReserve(s_otaImageLen + (size_t) n)) {
         writeOk = false;
-        failOta(Update.errorString());
+        failOta("Die Firmware-Datei ist zu gross.");
         break;
       }
-      s_otaUp.written += (size_t) n;
+      memcpy(s_otaImage + s_otaImageLen, buf, (size_t) n);
+      s_otaImageLen += (size_t) n;
+      s_otaUp.written = s_otaImageLen;
       if (s_otaUp.total > 0) {
         int pct = (int) (s_otaUp.written * 100 / s_otaUp.total);
         if (pct > 99) pct = 99;
@@ -869,26 +962,32 @@ void handleOtaGithub() {
   free(buf);
   http.end();
 
-  if (!writeOk || s_otaUp.written == 0) {
-    Update.abort();
-    if (!s_otaUp.failed) failOta("Download abgebrochen");
+  if (!writeOk || s_otaImageLen == 0 ||
+      (contentSize > 0 && s_otaImageLen != (size_t) contentSize)) {
+    otaImageFree();
+    if (!s_otaUp.failed) failOta("Download unvollstaendig");
     return sendError(500, s_otaUp.error);
   }
-  uiOtaProgress(98, "Firmware wird geprueft...");
-  if (!Update.end(true)) {
-    failOta(Update.errorString());
+
+  char err[96];
+  size_t imageLen = s_otaImageLen;
+  bool flashOk = writeImageToFlash(s_otaImage, imageLen, err, sizeof(err));
+  otaImageFree();
+  if (!flashOk) {
+    failOta(err);
     return sendError(500, s_otaUp.error);
   }
+  s_otaUp.written = imageLen;
   s_otaUp.active = false;
   s_otaUp.ok = true;
   uiOtaProgress(100, "Update abgeschlossen! Neustart...");
   DynamicJsonDocument doc(192);
   doc["ok"] = true;
   doc["tag"] = String("v") + info.tag;
-  doc["size"] = (uint32_t) s_otaUp.written;
+  doc["size"] = (uint32_t) imageLen;
   sendJson(200, doc);
   LOG_I("GitHub-OTA erfolgreich (v%s, %u Bytes) - Neustart in 1,5 s", info.tag.c_str(),
-        (unsigned) s_otaUp.written);
+        (unsigned) imageLen);
   scheduleReboot(1500);
 }
 
