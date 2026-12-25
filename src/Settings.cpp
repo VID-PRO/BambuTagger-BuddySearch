@@ -120,6 +120,11 @@ void settingsStorageInit() {
 }
 
 void settingsSave() {
+  Serial.printf("[DBG] settingsSave() enter: enabled=%d%d%d%d B2=%dx%dx%d\n",
+                settings.shelves[0].enabled, settings.shelves[1].enabled,
+                settings.shelves[2].enabled, settings.shelves[3].enabled,
+                settings.shelves[1].rows, settings.shelves[1].cols,
+                settings.shelves[1].pixels_per_spool);
   sanitizeSettings();
   DynamicJsonDocument doc(4096);
   doc["wifi_ssid"] = settings.wifi_ssid;
@@ -157,8 +162,10 @@ void settingsSave() {
 }
 
 void settingsLoad() {
+  Serial.printf("[DBG] settingsLoad() enter, fsReady=%d\n", (int) s_fsReady);
   if (!s_fsReady) return;
   if (!LittleFS.exists("/settings.json")) {
+    Serial.println("[DBG] settings.json missing -> save defaults");
     settingsSave();
     return;
   }
@@ -173,6 +180,14 @@ void settingsLoad() {
     return;
   }
 
+  Serial.printf("[DBG] defaults before load: enabled=%d%d%d%d\n", settings.shelves[0].enabled,
+                settings.shelves[1].enabled, settings.shelves[2].enabled,
+                settings.shelves[3].enabled);
+
+  // DEBUG: dump loaded shelves before sanitizing/parsing into settings
+  Serial.print("[DBG] shelves json: ");
+  serializeJson(doc["shelves"], Serial);
+  Serial.println();
   copyField(settings.wifi_ssid, sizeof(settings.wifi_ssid), doc["wifi_ssid"] | "");
   copyField(settings.wifi_password, sizeof(settings.wifi_password), doc["wifi_password"] | "");
   copyField(settings.hostname, sizeof(settings.hostname), doc["hostname"] | "bambutagger-buddysearch");
@@ -230,6 +245,11 @@ void settingsLoad() {
     for (int i = 1; i < BUDDYSEARCH_MAX_SHELVES; i++) settings.shelves[i].enabled = false;
   }
   sanitizeSettings();
+  Serial.printf("[DBG] loaded shelves: %d%d%d%d, B2=%dx%dx%d, spoolColor=%d\n",
+                settings.shelves[0].enabled, settings.shelves[1].enabled,
+                settings.shelves[2].enabled, settings.shelves[3].enabled,
+                settings.shelves[1].rows, settings.shelves[1].cols,
+                settings.shelves[1].pixels_per_spool, settings.spool_color);
 }
 
 void settingsReset() {

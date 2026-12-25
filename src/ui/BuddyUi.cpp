@@ -65,7 +65,7 @@ lv_obj_t *s_navIcons[4] = {nullptr, nullptr, nullptr, nullptr};
 bool s_navIconIsImage[4] = {false, false, false, false};
 lv_obj_t *s_navLabels[4] = {nullptr, nullptr, nullptr, nullptr};
 lv_obj_t *s_hdrTitle = nullptr;
-lv_obj_t *s_hdrIcons[3] = {nullptr, nullptr, nullptr};  // WLAN, Bambuddy, LED
+lv_obj_t *s_hdrIcons[2] = {nullptr, nullptr};  // WLAN, Bambuddy
 lv_obj_t *s_statusDot = nullptr;
 lv_obj_t *s_statusLbl = nullptr;
 
@@ -694,10 +694,6 @@ void updateChrome(const InventorySnapshot &snap) {
       else if (snap.loaded) apiCol = C_ACCENT;
     }
     lv_obj_set_style_text_color(s_hdrIcons[1], col(apiCol), 0);
-  }
-  if (s_hdrIcons[2]) {
-    bool anyLed = buddyEnabledShelves() > 0 && settings.brightness > 0;
-    lv_obj_set_style_text_color(s_hdrIcons[2], col(anyLed ? C_ACCENT : C_DIM), 0);
   }
 
   // Status strip (green LED + status text, mirrors SpoolBuddy)
@@ -1655,12 +1651,9 @@ void uiBegin() {
                         LV_TEXT_ALIGN_CENTER);
   const char *symbols[2] = {LV_SYMBOL_WIFI, LV_SYMBOL_DRIVE};
   for (int i = 0; i < 2; i++) {
-    s_hdrIcons[i] = addLabel(hdr, symbols[i], 700 + i * 32, 7, 28, &lv_font_montserrat_24,
+    s_hdrIcons[i] = addLabel(hdr, symbols[i], 716 + i * 32, 7, 28, &lv_font_montserrat_24,
                              C_DIM, LV_TEXT_ALIGN_CENTER);
   }
-  // Third status indicator: LED strips active (text label is clearer than a symbol)
-  s_hdrIcons[2] = addLabel(hdr, "LED", 752, 13, 40, &lv_font_montserrat_12, C_DIM,
-                           LV_TEXT_ALIGN_CENTER);
 
   // Content pages
   lv_obj_t *content = makeBase(scr, 0, CONT_Y, SCR_W, CONT_H);

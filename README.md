@@ -154,7 +154,7 @@ Such-Tastatur und WLAN-Felder nutzen dasselbe SpoolBuddy-Bottom-Sheet: halbtrans
 
 **WLAN auf dem Display:** Im Reiter **Netzwerk** k&ouml;nnen WLAN-Name, Passwort und Hostname direkt am Touchscreen eingegeben werden. &bdquo;WLAN suchen&ldquo; startet einen asynchronen Scan und zeigt die gefundenen Netze mit Signalst&auml;rke in einer antippbaren Liste. Ein leeres Passwortfeld beh&auml;lt das bisher gespeicherte Passwort. &bdquo;Speichern&ldquo; &uuml;bernimmt die Einstellungen und startet das Ger&auml;t neu.
 
-**Header-Status:** Oben rechts zeigen drei Indikatoren WLAN (Symbol), Bambuddy (Symbol) und **LED** (Text; gr&uuml;n = LED-Streifen aktiv, grau = aus).
+**Header-Status:** Oben rechts zeigen zwei Indikatoren WLAN (Symbol) und Bambuddy (Symbol); gr&uuml;n = verbunden, gelb = Warnung/l&auml;dt, rot = Fehler, grau = inaktiv.
 
 **Automatische Regalauswahl:** Sobald eine Suche Treffer liefert (oder der Bestand neu geladen wird), zeigt das Display automatisch das Regal mit den **meisten Treffern** an. Ein manueller Tipp auf ein anderes Regal bleibt bis zur n&auml;chsten Suche bzw. zum n&auml;chsten Bestands-Refresh erhalten.
 
