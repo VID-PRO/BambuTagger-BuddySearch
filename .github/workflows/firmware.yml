@@ -47,13 +47,13 @@ jobs:
         run: python scripts/embed_web.py
 
       - name: Build firmware
-        run: pio run -e esp32s3
+        run: pio run -e esp32-8048s043
 
       - name: Prepare artifacts
         run: |
           mkdir -p dist
-          cp .pio/build/esp32s3/firmware.bin dist/firmware.bin
-          cp .pio/build/esp32s3/firmware.bin dist/BambuTagger-BuddySearch.bin
+          cp .pio/build/esp32-8048s043/firmware.bin dist/firmware.bin
+          cp .pio/build/esp32-8048s043/firmware.bin dist/BambuTagger-BuddySearch.bin
           sha256sum dist/*
 
       - name: Upload workflow artifact

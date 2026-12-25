@@ -6,7 +6,7 @@ import { formatBytes, formatUptime } from '../lib/format';
 import { useBuddy } from '../lib/store';
 import type { LogLine } from '../lib/types';
 
-const MAX_FW_BYTES = 1.5 * 1024 * 1024;
+const MAX_FW_BYTES = 4 * 1024 * 1024;
 
 export function FirmwarePage() {
   const k = useBuddy();
@@ -163,7 +163,7 @@ export function FirmwarePage() {
           >
             <FileUp size={28} />
             <strong>{file ? file.name : 'Firmware-.bin hier ablegen oder auswählen'}</strong>
-            <span className="muted small">{file ? formatBytes(file.size) : 'maximal 1,5 MB'}</span>
+            <span className="muted small">{file ? formatBytes(file.size) : 'maximal 4 MB'}</span>
             <input
               ref={fileRef}
               type="file"

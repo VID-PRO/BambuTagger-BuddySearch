@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <LittleFS.h>
+#include <ctype.h>
 #include <string.h>
 
 BuddySettings settings;
@@ -9,6 +10,7 @@ BuddySettings settings;
 namespace {
 
 bool s_fsReady = false;
+const int s_allowedPins[] = {10, 11, 12, 13, 17, 18};
 
 void copyField(char *dst, size_t dstLen, const char *value) {
   if (!dst || dstLen == 0) return;
@@ -22,6 +24,16 @@ int clampInt(int v, int lo, int hi) {
   return v;
 }
 
+bool namesEqual(const char *a, const char *b) {
+  if (!a || !b) return false;
+  while (*a && *b) {
+    if (tolower((unsigned char) *a) != tolower((unsigned char) *b)) return false;
+    a++;
+    b++;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
 void sanitizeSettings() {
   if (strlen(settings.hostname) < 3) copyField(settings.hostname, sizeof(settings.hostname), "bambutagger-buddysearch");
   for (char *p = settings.hostname; *p; p++) {
@@ -29,17 +41,62 @@ void sanitizeSettings() {
   }
   if (strlen(settings.ap_ssid) < 8) copyField(settings.ap_ssid, sizeof(settings.ap_ssid), "BambuTagger-BuddySearch");
   if (strlen(settings.ap_password) < 8) copyField(settings.ap_password, sizeof(settings.ap_password), "987654321");
-  if (strlen(settings.shelf_name) == 0) copyField(settings.shelf_name, sizeof(settings.shelf_name), "Billy-01");
+
   settings.rows = clampInt(settings.rows, 1, 12);
   settings.cols = clampInt(settings.cols, 1, 12);
   settings.pixels_per_spool = clampInt(settings.pixels_per_spool, 1, 8);
   if (settings.rows * settings.cols * settings.pixels_per_spool > BUDDYSEARCH_MAX_LEDS) {
-    // Keep the default layout if a saved geometry exceeds the strip budget.
     settings.rows = BUDDYSEARCH_DEFAULT_ROWS;
     settings.cols = BUDDYSEARCH_DEFAULT_COLS;
     settings.pixels_per_spool = BUDDYSEARCH_DEFAULT_PIXELS;
   }
-  settings.led_pin = clampInt(settings.led_pin, 0, 48);
+
+  const int defaults[BUDDYSEARCH_MAX_SHELVES] = {
+      BUDDYSEARCH_SHELF_PIN_DFLT_0, BUDDYSEARCH_SHELF_PIN_DFLT_1,
+      BUDDYSEARCH_SHELF_PIN_DFLT_2, BUDDYSEARCH_SHELF_PIN_DFLT_3,
+  };
+  bool anyEnabled = false;
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    ShelfConfig &sh = settings.shelves[i];
+    if (!buddyPinAllowedForLed(sh.led_pin)) sh.led_pin = defaults[i];
+    for (char *p = sh.name; *p; p++) {
+      if (*p == '\r' || *p == '\n') *p = '\0';
+    }
+    // trim leading/trailing spaces
+    char *start = sh.name;
+    while (*start == ' ') start++;
+    if (start != sh.name) memmove(sh.name, start, strlen(start) + 1);
+    size_t len = strlen(sh.name);
+    while (len > 0 && sh.name[len - 1] == ' ') sh.name[--len] = '\0';
+    if (sh.enabled) {
+      if (len == 0) copyField(sh.name, sizeof(sh.name), "Regal");
+      anyEnabled = true;
+    }
+  }
+  if (!anyEnabled) {
+    settings.shelves[0].enabled = true;
+    if (settings.shelves[0].name[0] == '\0') copyField(settings.shelves[0].name, sizeof(settings.shelves[0].name), "Billy-01");
+  }
+
+  // Keep LED pins valid and unique among enabled shelves.
+  bool usedPins[49] = {false};
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    ShelfConfig &sh = settings.shelves[i];
+    if (!buddyPinAllowedForLed(sh.led_pin)) sh.led_pin = defaults[i];
+    if (!sh.enabled) continue;
+    if (sh.led_pin >= 0 && sh.led_pin <= 48 && usedPins[sh.led_pin]) {
+      int fallback = -1;
+      for (int c : s_allowedPins) {
+        if (!usedPins[c]) {
+          fallback = c;
+          break;
+        }
+      }
+      if (fallback >= 0) sh.led_pin = fallback;
+    }
+    if (sh.led_pin >= 0 && sh.led_pin <= 48) usedPins[sh.led_pin] = true;
+  }
+
   settings.brightness = (uint8_t) clampInt(settings.brightness, 0, 100);
   if (strlen(settings.highlight_color) != 7 || settings.highlight_color[0] != '#') {
     copyField(settings.highlight_color, sizeof(settings.highlight_color), "#00E676");
@@ -47,6 +104,23 @@ void sanitizeSettings() {
   for (int i = 1; i < 7; i++) {
     char c = settings.highlight_color[i];
     if (c >= 'a' && c <= 'f') settings.highlight_color[i] = (char)(c - 'a' + 'A');
+  }
+  if (!buddyPinAllowedForLed(settings.status_led_pin) ||
+      (settings.status_led_enabled && settings.status_led_pin >= 0 &&
+       settings.status_led_pin <= 48 && usedPins[settings.status_led_pin])) {
+    int fallback = -1;
+    for (int c : s_allowedPins) {
+      if (!usedPins[c]) {
+        fallback = c;
+        break;
+      }
+    }
+    if (fallback >= 0) {
+      settings.status_led_pin = fallback;
+    } else {
+      settings.status_led_enabled = false;
+      settings.status_led_pin = BUDDYSEARCH_STATUS_LED_PIN_DFLT;
+    }
   }
   while (strlen(settings.bambuddy_url) > 1 && settings.bambuddy_url[strlen(settings.bambuddy_url) - 1] == '/') {
     settings.bambuddy_url[strlen(settings.bambuddy_url) - 1] = '\0';
@@ -65,7 +139,7 @@ void settingsStorageInit() {
 
 void settingsSave() {
   sanitizeSettings();
-  DynamicJsonDocument doc(3072);
+  DynamicJsonDocument doc(4096);
   doc["wifi_ssid"] = settings.wifi_ssid;
   doc["wifi_password"] = settings.wifi_password;
   doc["hostname"] = settings.hostname;
@@ -74,14 +148,22 @@ void settingsSave() {
   doc["ap_password"] = settings.ap_password;
   doc["bambuddy_url"] = settings.bambuddy_url;
   doc["bambuddy_api_key"] = settings.bambuddy_api_key;
-  doc["shelf_name"] = settings.shelf_name;
   doc["rows"] = settings.rows;
   doc["cols"] = settings.cols;
   doc["pixels_per_spool"] = settings.pixels_per_spool;
-  doc["led_pin"] = settings.led_pin;
   doc["brightness"] = settings.brightness;
   doc["highlight_color"] = settings.highlight_color;
   doc["pulse"] = settings.pulse;
+  doc["status_led_enabled"] = settings.status_led_enabled;
+  doc["status_led_pin"] = settings.status_led_pin;
+
+  JsonArray shelves = doc.createNestedArray("shelves");
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    JsonObject s = shelves.createNestedObject();
+    s["name"] = settings.shelves[i].name;
+    s["pin"] = settings.shelves[i].led_pin;
+    s["enabled"] = settings.shelves[i].enabled;
+  }
 
   if (!s_fsReady) return;
   File f = LittleFS.open("/settings.json", "w");
@@ -101,7 +183,7 @@ void settingsLoad() {
   }
   File f = LittleFS.open("/settings.json", "r");
   if (!f) return;
-  DynamicJsonDocument doc(3072);
+  DynamicJsonDocument doc(4096);
   DeserializationError err = deserializeJson(doc, f);
   f.close();
   if (err) {
@@ -118,14 +200,42 @@ void settingsLoad() {
   copyField(settings.ap_password, sizeof(settings.ap_password), doc["ap_password"] | "987654321");
   copyField(settings.bambuddy_url, sizeof(settings.bambuddy_url), doc["bambuddy_url"] | "");
   copyField(settings.bambuddy_api_key, sizeof(settings.bambuddy_api_key), doc["bambuddy_api_key"] | "");
-  copyField(settings.shelf_name, sizeof(settings.shelf_name), doc["shelf_name"] | "Billy-01");
   settings.rows = doc["rows"] | BUDDYSEARCH_DEFAULT_ROWS;
   settings.cols = doc["cols"] | BUDDYSEARCH_DEFAULT_COLS;
   settings.pixels_per_spool = doc["pixels_per_spool"] | BUDDYSEARCH_DEFAULT_PIXELS;
-  settings.led_pin = doc["led_pin"] | BUDDYSEARCH_DEFAULT_LED_PIN;
   settings.brightness = (uint8_t) (int) (doc["brightness"] | 75);
   copyField(settings.highlight_color, sizeof(settings.highlight_color), doc["highlight_color"] | "#00E676");
   settings.pulse = doc["pulse"] | true;
+  settings.status_led_enabled = doc["status_led_enabled"] | BUDDYSEARCH_STATUS_LED_DFLT;
+  settings.status_led_pin = doc["status_led_pin"] | BUDDYSEARCH_STATUS_LED_PIN_DFLT;
+
+  if (doc.containsKey("shelves") && doc["shelves"].is<JsonArray>()) {
+    JsonArray arr = doc["shelves"];
+    for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+      ShelfConfig def;
+      if (i == 0) copyField(def.name, sizeof(def.name), "Billy-01");
+      else {
+        char nm[16];
+        snprintf(nm, sizeof(nm), "Billy-%02d", i + 1);
+        copyField(def.name, sizeof(def.name), nm);
+      }
+      def.led_pin = settings.shelves[i].led_pin;
+      def.enabled = i == 0;
+      if (i < (int) arr.size()) {
+        JsonObject o = arr[i];
+        copyField(def.name, sizeof(def.name), o["name"] | def.name);
+        def.led_pin = o["pin"] | def.led_pin;
+        def.enabled = o["enabled"] | def.enabled;
+      }
+      settings.shelves[i] = def;
+    }
+  } else if (doc.containsKey("shelf_name") || doc.containsKey("led_pin")) {
+    // Migration from the single-shelf settings format.
+    copyField(settings.shelves[0].name, sizeof(settings.shelves[0].name), doc["shelf_name"] | "Billy-01");
+    settings.shelves[0].led_pin = doc["led_pin"] | BUDDYSEARCH_DEFAULT_LED_PIN;
+    settings.shelves[0].enabled = true;
+    for (int i = 1; i < BUDDYSEARCH_MAX_SHELVES; i++) settings.shelves[i].enabled = false;
+  }
   sanitizeSettings();
 }
 
@@ -135,8 +245,42 @@ void settingsReset() {
   settingsSave();
 }
 
-int buddyLedCount() {
+int buddyLedsPerShelf() {
   return settings.rows * settings.cols * settings.pixels_per_spool;
+}
+
+int buddyEnabledShelves() {
+  int n = 0;
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    if (settings.shelves[i].enabled) n++;
+  }
+  return n;
+}
+
+int buddyFindShelfByName(const char *name) {
+  if (!name || !name[0]) return -1;
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    if (!settings.shelves[i].enabled) continue;
+    if (namesEqual(settings.shelves[i].name, name)) return i;
+  }
+  return -1;
+}
+
+bool buddyPinAllowedForLed(int pin) {
+  // Display, touch, UART/USB and OPI-PSRAM pins are deliberately excluded.
+  for (int c : s_allowedPins) {
+    if (pin == c) return true;
+  }
+  return false;
+}
+
+int buddyDefaultShelfPin(int index) {
+  switch (index & 3) {
+    case 0: return BUDDYSEARCH_SHELF_PIN_DFLT_0;
+    case 1: return BUDDYSEARCH_SHELF_PIN_DFLT_1;
+    case 2: return BUDDYSEARCH_SHELF_PIN_DFLT_2;
+    default: return BUDDYSEARCH_SHELF_PIN_DFLT_3;
+  }
 }
 
 uint32_t buddyParseHexColor(const char *hex, uint32_t fallback) {
@@ -147,9 +291,9 @@ uint32_t buddyParseHexColor(const char *hex, uint32_t fallback) {
   for (int i = 0; i < 6; i++) {
     char c = hex[i];
     uint8_t nibble;
-    if (c >= '0' && c <= '9') nibble = (uint8_t)(c - '0');
-    else if (c >= 'a' && c <= 'f') nibble = (uint8_t)(c - 'a' + 10);
-    else if (c >= 'A' && c <= 'F') nibble = (uint8_t)(c - 'A' + 10);
+    if (c >= '0' && c <= '9') nibble = (uint8_t) (c - '0');
+    else if (c >= 'a' && c <= 'f') nibble = (uint8_t) (c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') nibble = (uint8_t) (c - 'A' + 10);
     else return fallback;
     value = (value << 4) | nibble;
   }

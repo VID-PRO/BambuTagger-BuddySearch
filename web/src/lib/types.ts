@@ -58,8 +58,13 @@ export interface InventoryInfo {
   search: SearchInfo;
 }
 
-export interface LedInfo {
+export interface ShelfConfig {
+  name: string;
   pin: number;
+  enabled: boolean;
+}
+
+export interface LedInfo {
   brightness: number;
   highlightColor: string;
   pulse: boolean;
@@ -67,6 +72,9 @@ export interface LedInfo {
   cols: number;
   pixelsPerSpool: number;
   count: number;
+  shelves: ShelfConfig[];
+  statusLedEnabled: boolean;
+  statusLedPin: number;
 }
 
 export interface OtaInfo {
@@ -95,7 +103,6 @@ export interface NetworkConfig {
 export interface BambuddyConfig {
   url: string;
   apiKeySet: boolean;
-  shelfName: string;
   rows: number;
   cols: number;
   pixelsPerSpool: number;
@@ -130,17 +137,18 @@ export interface LogLine {
 export interface BambuddyUpdate {
   url: string;
   apiKey?: string;
-  shelfName: string;
   rows: number;
   cols: number;
   pixelsPerSpool: number;
 }
 
 export interface LedUpdate {
-  pin: number;
   brightness: number;
   highlightColor: string;
   pulse: boolean;
+  shelves: ShelfConfig[];
+  statusLedEnabled: boolean;
+  statusLedPin: number;
 }
 
 export interface WifiUpdate {

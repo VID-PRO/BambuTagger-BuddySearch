@@ -1,20 +1,89 @@
 #include <Arduino.h>
 #include <LittleFS.h>
+#include <Preferences.h>
 #include <WiFi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <hal/gdma_ll.h>
+#include <soc/gdma_channel.h>
 
 #include "BuddyLeds.h"
 #include "Inventory.h"
 #include "NetworkManager.h"
 #include "Settings.h"
+#include "config.h"
+#include "display/display_driver.h"
+#include "display/touch_calibration.h"
 #include "logbuf.h"
+#include "ui/BuddyUi.h"
 #include "version.h"
 #include "web_assets.h"
 #include "web_server.h"
+
+// Global LovyanGFX instance (extern in display_driver.h).
+LGFX lcd;
 
 namespace {
 
 constexpr uint32_t INVENTORY_REFRESH_MS = 30000;
 TaskHandle_t s_ledTask = nullptr;
+TaskHandle_t s_inventoryTask = nullptr;
+
+// Boost the RGB panel GDMA channel so the continuous display scanout keeps
+// priority over WiFi traffic (same fix as BambuTagger-Console). The helpers
+// are static inline functions from hal/gdma_ll.h (already included above).
+void boostRgbDmaPriority() {
+  for (int ch = 0; ch < SOC_GDMA_PAIRS_PER_GROUP; ch++) {
+    if (GDMA.channel[ch].out.peri_sel.sel == SOC_GDMA_TRIG_PERIPH_LCD0) {
+      gdma_ll_tx_set_priority(&GDMA, ch, 0xF);
+      gdma_ll_tx_set_weight(&GDMA, ch, 0xF);
+      LOG_I("LCD RGB DMA Kanal %d priorisiert", ch);
+      return;
+    }
+  }
+  LOG_W("LCD RGB DMA Kanal nicht gefunden");
+}
+
+// The Sunton board previously ran BambuTagger-Console, which stored its WiFi
+// credentials in NVS namespace "bambu_mon". On the first BuddySearch boot we
+// inherit them once so the device stays reachable without re-entering WiFi.
+void migrateConsoleWifi() {
+  if (strlen(settings.wifi_ssid) > 0) return;
+  Preferences prefs;
+  if (!prefs.begin("bambu_mon", true)) return;
+  String ssid = prefs.getString("wifi_ssid", "");
+  String pass = prefs.getString("wifi_pass", "");
+  prefs.end();
+  if (ssid.length() == 0 || ssid.length() > 32) return;
+  strlcpy(settings.wifi_ssid, ssid.c_str(), sizeof(settings.wifi_ssid));
+  strlcpy(settings.wifi_password, pass.c_str(), sizeof(settings.wifi_password));
+  settingsSave();
+  LOG_I("WLAN von BambuTagger-Console uebernommen: %s", settings.wifi_ssid);
+}
+
+void inventoryTask(void *param) {
+  (void) param;
+  uint32_t lastFetch = 0;
+  for (;;) {
+    if (!networkStaConnected()) {
+      lastFetch = 0;
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+    if (!inventoryConfigured()) {
+      inventoryFetch();  // sets the "not configured" status locally
+      lastFetch = 0;
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    bool requested = inventoryConsumeRefreshRequest();
+    if (requested || lastFetch == 0 || (uint32_t) (millis() - lastFetch) >= INVENTORY_REFRESH_MS) {
+      lastFetch = millis();
+      inventoryFetch();
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+}
 
 }  // namespace
 
@@ -22,17 +91,38 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   logInit();
-  LOG_I("%s %s (web %s)", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION, WEB_BUILD_ID);
-  Serial.printf("\n=== %s %s ===\n", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION);
+  LOG_I("%s %s (web %s) - Sunton ESP32-8048S043", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION, WEB_BUILD_ID);
+  Serial.printf("\n=== %s %s (Sunton ESP32-8048S043) ===\n", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION);
 
   settingsStorageInit();
   settingsLoad();
-  LOG_I("Konfiguration: Regal %s, %dx%d, %d Pixel/Spule, GPIO %d", settings.shelf_name, settings.rows,
-        settings.cols, settings.pixels_per_spool, settings.led_pin);
+  migrateConsoleWifi();
+
+  // Display driver + LVGL + GT911 touch (shares Console's touch calibration).
+  display_init();
+  boostRgbDmaPriority();
+  touch_cal_load();
+  if (!touch_cal_has()) {
+    LOG_W("Keine Touch-Kalibrierung gefunden - Kalibrier-Assistent startet");
+    touch_cal_run(lcd);
+    lcd.fillScreen(TFT_BLACK);
+  }
+  uiBegin();
+
+  LOG_I("Konfiguration: %dx%d, %d Pixel/Spule, %d Regal(e) aktiv", settings.rows, settings.cols,
+        settings.pixels_per_spool, buddyEnabledShelves());
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    const ShelfConfig &sh = settings.shelves[i];
+    if (sh.enabled) {
+      LOG_I("Regal %s: %d LEDs an GPIO %d", sh.name, buddyLedsPerShelf(), sh.led_pin);
+    }
+  }
+  LOG_I("Status-LED: %s (GPIO %d)", settings.status_led_enabled ? "an" : "aus", settings.status_led_pin);
 
   inventoryBegin();
   buddyLedsBegin();
-  xTaskCreatePinnedToCore(buddyLedsTask, "buddy_leds", 8192, nullptr, 1, &s_ledTask, 1);
+  xTaskCreatePinnedToCore(buddyLedsTask, "buddy_leds", 8192, nullptr, 2, &s_ledTask, 0);
+  xTaskCreatePinnedToCore(inventoryTask, "inventory", 12288, nullptr, 1, &s_inventoryTask, 0);
 
   networkBegin();
   setupWebServer();
@@ -41,12 +131,6 @@ void setup() {
 void loop() {
   webLoop();
   networkLoop();
-
-  static uint32_t lastFetch = 0;
-  if (networkStaConnected() && inventoryConfigured() &&
-      (lastFetch == 0 || (uint32_t)(millis() - lastFetch) >= INVENTORY_REFRESH_MS)) {
-    lastFetch = millis();
-    inventoryFetch();
-  }
-  yield();
+  uiLoop();
+  delay(2);
 }

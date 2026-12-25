@@ -15,6 +15,8 @@
 namespace {
 
 SemaphoreHandle_t s_mutex = nullptr;
+SemaphoreHandle_t s_fetchMutex = nullptr;
+volatile bool s_refreshRequested = false;
 std::vector<SpoolItem> s_spools;
 bool s_loaded = false;
 bool s_loading = false;
@@ -45,9 +47,10 @@ void parseLocationInto(SpoolItem &sp) {
   std::string shelf;
   int row = 0, col = 0;
   if (!parseSpoolLocation(sp.location, shelf, row, col)) return;
-  sp.shelf = shelf;
-  if (!shelf.empty() && lower(shelf) != lower(settings.shelf_name)) return;
+  int shelfIdx = buddyFindShelfByName(shelf.c_str());
+  if (shelfIdx < 0) return;
   if (row < 1 || row > settings.rows || col < 1 || col > settings.cols) return;
+  sp.shelf = settings.shelves[shelfIdx].name;
   sp.row = row;
   sp.col = col;
   sp.placed = true;
@@ -87,11 +90,63 @@ std::vector<int> computeMatches(const std::vector<SpoolItem> &spools, const std:
   std::vector<int> ids;
   std::string q = trim(query);
   if (q.empty()) return ids;
+
+  auto parseSmallInt = [](const std::string &s, int &out) -> bool {
+    if (s.empty() || s.size() > 3) return false;
+    int v = 0;
+    for (char c : s) {
+      if (!isdigit((unsigned char) c)) return false;
+      v = v * 10 + (c - '0');
+    }
+    if (v <= 0) return false;
+    out = v;
+    return true;
+  };
+
+  // Extract "Row N" / "Col M" position filters so that a query such as
+  // "Billy-01 Row 4 Col 1" does not match every spool just because "1"
+  // appears in the shelf name "Billy-01".
   std::vector<std::string> tokens = splitTokens(q);
+  std::vector<std::string> general;
+  int reqRow = 0, reqCol = 0;
+  for (size_t i = 0; i < tokens.size(); i++) {
+    const std::string &t = tokens[i];
+    int n = 0;
+    if (t == "row" || t == "zeile") {
+      if (i + 1 < tokens.size() && parseSmallInt(tokens[i + 1], n)) {
+        reqRow = n;
+        i++;
+      } else {
+        general.push_back(t);
+      }
+      continue;
+    }
+    if (t == "col" || t == "column" || t == "spalte") {
+      if (i + 1 < tokens.size() && parseSmallInt(tokens[i + 1], n)) {
+        reqCol = n;
+        i++;
+      } else {
+        general.push_back(t);
+      }
+      continue;
+    }
+    if (t.size() > 3 && t.compare(0, 3, "row") == 0 && parseSmallInt(t.substr(3), n)) {
+      reqRow = n;
+      continue;
+    }
+    if (t.size() > 3 && t.compare(0, 3, "col") == 0 && parseSmallInt(t.substr(3), n)) {
+      reqCol = n;
+      continue;
+    }
+    general.push_back(t);
+  }
+
   for (const auto &sp : spools) {
+    if (reqRow > 0 && (!sp.placed || sp.row != reqRow)) continue;
+    if (reqCol > 0 && (!sp.placed || sp.col != reqCol)) continue;
     std::string hay = spoolHaystack(sp);
     bool all = true;
-    for (const auto &tok : tokens) {
+    for (const auto &tok : general) {
       if (hay.find(tok) == std::string::npos) {
         all = false;
         break;
@@ -157,13 +212,22 @@ int cellFirstLed(int row, int col, int rows, int cols, int pixelsPerSpool) {
 
 void inventoryBegin() {
   if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
+  if (!s_fetchMutex) s_fetchMutex = xSemaphoreCreateMutex();
+}
+
+void inventoryRequestRefresh() { s_refreshRequested = true; }
+
+bool inventoryConsumeRefreshRequest() {
+  if (!s_refreshRequested) return false;
+  s_refreshRequested = false;
+  return true;
 }
 
 bool inventoryConfigured() {
   return strlen(settings.bambuddy_url) > 0 && strlen(settings.bambuddy_api_key) > 0;
 }
 
-int inventoryLedCount() { return buddyLedCount(); }
+int inventoryLedCount() { return buddyLedsPerShelf(); }
 
 void inventoryFetch() {
   if (!s_mutex) inventoryBegin();
@@ -176,6 +240,8 @@ void inventoryFetch() {
     }
     return;
   }
+
+  if (s_fetchMutex) xSemaphoreTake(s_fetchMutex, portMAX_DELAY);
 
   if (s_mutex && xSemaphoreTake(s_mutex, portMAX_DELAY) == pdTRUE) {
     s_loading = true;
@@ -260,6 +326,7 @@ void inventoryFetch() {
   } else {
     LOG_W("Bambuddy-Abruf fehlgeschlagen: %s", error.c_str());
   }
+  if (s_fetchMutex) xSemaphoreGive(s_fetchMutex);
 }
 
 void inventorySetSearch(const std::string &query) {

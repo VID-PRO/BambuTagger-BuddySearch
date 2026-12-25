@@ -28,6 +28,9 @@ const DEMO_SPOOLS: SpoolInfo[] = [
   { id: 15, material: 'PETG', subtype: 'Transparent', brand: 'Giantarm', colorName: 'Transparent', colorHex: 'FFFFFF', location: '', shelf: '', row: 0, col: 0, placed: false },
   { id: 8, material: 'TPU', subtype: 'Basic', brand: 'Kingroon', colorName: 'Black', colorHex: '000000', location: '', shelf: '', row: 0, col: 0, placed: false },
   { id: 14, material: 'PLA', subtype: 'Basic', brand: 'Jayo', colorName: 'Black', colorHex: '000000', location: 'Billy-01 Row 1 Col 4', shelf: 'Billy-01', row: 1, col: 4, placed: true },
+  { id: 31, material: 'PETG', subtype: 'HF', brand: 'Elegoo', colorName: 'Blue', colorHex: '0066CC', location: 'Billy-02 Row 1 Col 1', shelf: '', row: 0, col: 0, placed: false },
+  { id: 32, material: 'PLA', subtype: 'Silk', brand: 'eSun', colorName: 'Gold', colorHex: 'D4A017', location: 'Billy-03 Row 4 Col 5', shelf: '', row: 0, col: 0, placed: false },
+  { id: 33, material: 'ABS', subtype: 'Basic', brand: 'Polymaker', colorName: 'Black', colorHex: '101010', location: 'Billy-04 Row 2 Col 3', shelf: '', row: 0, col: 0, placed: false },
 ];
 
 function demoConfig(): BuddyConfig {
@@ -43,13 +46,11 @@ function demoConfig(): BuddyConfig {
     bambuddy: {
       url: 'http://192.168.1.100:8000',
       apiKeySet: true,
-      shelfName: 'Billy-01',
       rows: 4,
       cols: 5,
       pixelsPerSpool: 2,
     },
     led: {
-      pin: 16,
       brightness: 75,
       highlightColor: '#00E676',
       pulse: true,
@@ -57,11 +58,36 @@ function demoConfig(): BuddyConfig {
       cols: 5,
       pixelsPerSpool: 2,
       count: 40,
+      shelves: [
+        { name: 'Billy-01', pin: 17, enabled: true },
+        { name: 'Billy-02', pin: 18, enabled: false },
+        { name: 'Billy-03', pin: 11, enabled: false },
+        { name: 'Billy-04', pin: 12, enabled: false },
+      ],
+      statusLedEnabled: false,
+      statusLedPin: 13,
     },
   };
 }
 
-function demoStatus(cfg: BuddyConfig, query: string, spools: SpoolInfo[]): StatusResponse {
+function demoPlacedSpools(spools: SpoolInfo[], cfg: BuddyConfig): SpoolInfo[] {
+  const shelves = cfg.led.shelves.filter((s) => s.enabled);
+  return spools.map((sp) => {
+    const m = sp.location.match(/^(.*?)\s+row\s+(\d+)\s+col\s+(\d+)/i);
+    if (!m) return { ...sp, shelf: '', row: 0, col: 0, placed: false };
+    const name = m[1].trim().toLowerCase();
+    const shelf = shelves.find((s) => s.name.trim().toLowerCase() === name);
+    const row = Number(m[2]);
+    const col = Number(m[3]);
+    if (!shelf || row < 1 || row > cfg.bambuddy.rows || col < 1 || col > cfg.bambuddy.cols) {
+      return { ...sp, shelf: '', row: 0, col: 0, placed: false };
+    }
+    return { ...sp, shelf: shelf.name, row, col, placed: true };
+  });
+}
+
+function demoStatus(cfg: BuddyConfig, query: string, rawSpools: SpoolInfo[]): StatusResponse {
+  const spools = demoPlacedSpools(rawSpools, cfg);
   const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
   const matched = tokens.length === 0
     ? []
@@ -76,15 +102,15 @@ function demoStatus(cfg: BuddyConfig, query: string, spools: SpoolInfo[]): Statu
       name: 'BambuTagger-BuddySearch',
       version: '1.0.0',
       build: 'Demo-Simulation',
-      chip: 'ESP32-S3 rev 0 (Demo)',
-      mac: 'E0:72:A1:E6:AA:4C',
+      chip: 'ESP32-S3 (Sunton ESP32-8048S043, Demo)',
+      mac: '34:85:18:6F:E3:8C',
       uptimeSec: 3912,
       heapFree: 154320,
       heapTotal: 342636,
-      psramFree: 1835008,
-      psramTotal: 2097152,
-      flashUsed: 1280000,
-      flashTotal: 3145728,
+      psramFree: 7350000,
+      psramTotal: 8388608,
+      flashUsed: 1600000,
+      flashTotal: 4194304,
     },
     network: {
       mode: 'sta',
@@ -114,7 +140,6 @@ function demoStatus(cfg: BuddyConfig, query: string, spools: SpoolInfo[]): Statu
       },
     },
     led: {
-      pin: cfg.led.pin,
       brightness: cfg.led.brightness,
       highlightColor: cfg.led.highlightColor,
       pulse: cfg.led.pulse,
@@ -122,6 +147,9 @@ function demoStatus(cfg: BuddyConfig, query: string, spools: SpoolInfo[]): Statu
       cols: cfg.bambuddy.cols,
       pixelsPerSpool: cfg.bambuddy.pixelsPerSpool,
       count: cfg.bambuddy.rows * cfg.bambuddy.cols * cfg.bambuddy.pixelsPerSpool,
+      shelves: cfg.led.shelves.map((s) => ({ ...s })),
+      statusLedEnabled: cfg.led.statusLedEnabled,
+      statusLedPin: cfg.led.statusLedPin,
     },
     ota: { active: false, progress: 0, error: '' },
   };
@@ -137,10 +165,10 @@ const DEMO_LOGS: LogLine[] = [
   { t: 0.5, level: 'I', msg: 'BambuTagger-BuddySearch 1.0.0 startet (Demo-Modus)' },
   { t: 1.2, level: 'I', msg: 'Hotspot aktiv: BambuTagger-BuddySearch @ 192.168.4.1' },
   { t: 2.1, level: 'I', msg: 'WLAN: verbinde mit Demo-WLAN' },
-  { t: 4.4, level: 'I', msg: 'LED-Streifen: 40 LEDs an GPIO 16 (4 Reihen x 5 Spalten x 2 Pixel)' },
+  { t: 4.4, level: 'I', msg: 'LED-Streifen Regal Billy-01: 40 LEDs an GPIO 17 (4 Reihen x 5 Spalten x 2 Pixel)' },
   { t: 5.0, level: 'I', msg: 'mDNS gestartet: http://bambutagger-buddysearch.local' },
   { t: 5.2, level: 'I', msg: 'Webserver gestartet (Demo)' },
-  { t: 7.8, level: 'I', msg: 'Bambuddy: 9 Spulen geladen, 6 markiert' },
+  { t: 7.8, level: 'I', msg: 'Bambuddy: 12 Spulen geladen' },
 ];
 
 interface BuddyContextValue {
@@ -324,10 +352,12 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
       if (mode === 'demo' && demoRef.current) {
         const { cfg } = demoRef.current;
         cfg.bambuddy.url = update.url;
-        cfg.bambuddy.shelfName = update.shelfName;
         cfg.bambuddy.rows = update.rows;
         cfg.bambuddy.cols = update.cols;
         cfg.bambuddy.pixelsPerSpool = update.pixelsPerSpool;
+        cfg.led.rows = update.rows;
+        cfg.led.cols = update.cols;
+        cfg.led.pixelsPerSpool = update.pixelsPerSpool;
         setConfig({ ...cfg });
         setStatus(demoStatus(cfg, demoRef.current.query, demoRef.current.spools));
         toast('Einstellungen gespeichert (Demo)', 'ok');
@@ -351,10 +381,12 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
     async (update: LedUpdate) => {
       if (mode === 'demo' && demoRef.current) {
         const { cfg } = demoRef.current;
-        cfg.led.pin = update.pin;
         cfg.led.brightness = update.brightness;
         cfg.led.highlightColor = update.highlightColor;
         cfg.led.pulse = update.pulse;
+        cfg.led.shelves = update.shelves.map((s) => ({ ...s }));
+        cfg.led.statusLedEnabled = update.statusLedEnabled;
+        cfg.led.statusLedPin = update.statusLedPin;
         setConfig({ ...cfg });
         setStatus(demoStatus(cfg, demoRef.current.query, demoRef.current.spools));
         toast('LED-Einstellungen gespeichert (Demo)', 'ok');

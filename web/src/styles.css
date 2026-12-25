@@ -3011,20 +3011,22 @@ select.input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  font-size: 10px;
+  gap: 4px;
+  font-size: 9.5px;
   color: var(--muted-2);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 
 .cabinet-coord {
   font-family: var(--mono);
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .cabinet-id {
   font-family: var(--mono);
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .cabinet-spool-line {
@@ -3387,5 +3389,175 @@ select.input {
   }
   .buddy-result-list {
     max-height: none;
+  }
+}
+
+/* ---- Multi-shelf + status LED (Sunton ESP32-8048S043) ---- */
+.buddy-subhead {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.buddy-subhead .field-hint {
+  margin: 0;
+}
+
+.buddy-shelf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.buddy-shelf-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.buddy-shelf-row.is-enabled {
+  border-color: var(--accent-line);
+  background:
+    linear-gradient(140deg, rgba(43, 209, 167, 0.06), transparent 70%),
+    var(--panel-2);
+}
+.buddy-shelf-row .input {
+  min-width: 0;
+}
+
+.buddy-shelf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.buddy-shelf-row.is-enabled .buddy-shelf-check {
+  color: var(--text);
+}
+.buddy-shelf-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.buddy-pin-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.buddy-pin-field span {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.buddy-pin-input {
+  width: 74px;
+  text-align: center;
+  font-family: var(--mono);
+}
+
+.buddy-status-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(170px, 0.65fr);
+  gap: 14px 16px;
+  align-items: center;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.cabinet-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.cabinet-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.cabinet-tab:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.cabinet-tab small {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--muted-2);
+}
+.cabinet-tab.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.cabinet-tab.is-active small {
+  color: var(--accent-strong);
+}
+.cabinet-tab-hit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #04201a;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.buddy-result-loc span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .buddy-status-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .buddy-shelf-row {
+    gap: 8px;
+    padding: 8px;
+  }
+  .buddy-pin-field span {
+    display: none;
+  }
+  .buddy-pin-input {
+    width: 58px;
+  }
+  .buddy-shelf-check {
+    font-size: 11px;
+    gap: 5px;
   }
 }

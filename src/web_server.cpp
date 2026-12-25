@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "BuddyLeds.h"
 #include "Inventory.h"
 #include "NetworkManager.h"
 #include "Settings.h"
@@ -97,6 +98,96 @@ bool validHexColor(const char *s) {
   return true;
 }
 
+bool equalsIgnoreCase(const char *a, const char *b) {
+  if (!a || !b) return false;
+  while (*a && *b) {
+    char ca = *a, cb = *b;
+    if (ca >= 'A' && ca <= 'Z') ca = (char) (ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z') cb = (char) (cb - 'A' + 'a');
+    if (ca != cb) return false;
+    a++;
+    b++;
+  }
+  return *a == '\0' && *b == '\0';
+}
+
+void trimInPlace(char *s) {
+  if (!s) return;
+  char *start = s;
+  while (*start == ' ' || *start == '\t') start++;
+  if (start != s) memmove(s, start, strlen(start) + 1);
+  size_t len = strlen(s);
+  while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) s[--len] = '\0';
+}
+
+bool shelfConfigChanged(const BuddySettings &a, const BuddySettings &b) {
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    if (a.shelves[i].enabled != b.shelves[i].enabled) return true;
+    if (strcmp(a.shelves[i].name, b.shelves[i].name) != 0) return true;
+    if (a.shelves[i].led_pin != b.shelves[i].led_pin) return true;
+  }
+  return false;
+}
+
+bool validateShelves(const BuddySettings &cfg, char *error, size_t errorLen) {
+  int enabled = 0;
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    const ShelfConfig &sh = cfg.shelves[i];
+    if (!sh.enabled) continue;
+    if (sh.name[0] == '\0') {
+      snprintf(error, errorLen, "Regal %d braucht einen Namen.", i + 1);
+      return false;
+    }
+    if (!buddyPinAllowedForLed(sh.led_pin)) {
+      snprintf(error, errorLen,
+               "Regal %s: GPIO %d ist belegt (Display/Touch/PSRAM). Erlaubt: 10, 11, 12, 13, 17, 18.",
+               sh.name, sh.led_pin);
+      return false;
+    }
+    for (int j = 0; j < i; j++) {
+      const ShelfConfig &other = cfg.shelves[j];
+      if (!other.enabled) continue;
+      if (equalsIgnoreCase(sh.name, other.name)) {
+        snprintf(error, errorLen, "Regalname '%s' wird doppelt verwendet.", sh.name);
+        return false;
+      }
+      if (sh.led_pin == other.led_pin) {
+        snprintf(error, errorLen, "GPIO %d wird von mehreren Regalen verwendet.", sh.led_pin);
+        return false;
+      }
+    }
+    if (cfg.status_led_enabled && sh.led_pin == cfg.status_led_pin) {
+      snprintf(error, errorLen, "GPIO %d wird bereits von der Status-LED verwendet.", sh.led_pin);
+      return false;
+    }
+    enabled++;
+  }
+  if (enabled == 0) {
+    snprintf(error, errorLen, "Mindestens ein Regal muss aktiviert sein.");
+    return false;
+  }
+  return true;
+}
+
+void fillLedJson(JsonObject l) {
+  l["brightness"] = settings.brightness;
+  l["highlightColor"] = settings.highlight_color;
+  l["pulse"] = settings.pulse;
+  l["rows"] = settings.rows;
+  l["cols"] = settings.cols;
+  l["pixelsPerSpool"] = settings.pixels_per_spool;
+  l["count"] = buddyLedsPerShelf();
+  l["statusLedEnabled"] = settings.status_led_enabled;
+  l["statusLedPin"] = settings.status_led_pin;
+  JsonArray shelves = l.createNestedArray("shelves");
+  for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
+    JsonObject s = shelves.createNestedObject();
+    s["name"] = settings.shelves[i].name;
+    s["pin"] = settings.shelves[i].led_pin;
+    s["enabled"] = settings.shelves[i].enabled;
+  }
+}
+
 void fillMetaJson(JsonObject o) {
   o["name"] = BUDDYSEARCH_NAME;
   o["version"] = BUDDYSEARCH_VERSION;
@@ -131,20 +222,11 @@ void fillConfigJson(const BuddySettings &cfg, JsonObject root) {
   JsonObject b = root.createNestedObject("bambuddy");
   b["url"] = cfg.bambuddy_url;
   b["apiKeySet"] = cfg.bambuddy_api_key[0] != '\0';
-  b["shelfName"] = cfg.shelf_name;
   b["rows"] = cfg.rows;
   b["cols"] = cfg.cols;
   b["pixelsPerSpool"] = cfg.pixels_per_spool;
 
-  JsonObject l = root.createNestedObject("led");
-  l["pin"] = cfg.led_pin;
-  l["brightness"] = cfg.brightness;
-  l["highlightColor"] = cfg.highlight_color;
-  l["pulse"] = cfg.pulse;
-  l["rows"] = cfg.rows;
-  l["cols"] = cfg.cols;
-  l["pixelsPerSpool"] = cfg.pixels_per_spool;
-  l["count"] = buddyLedCount();
+  fillLedJson(root.createNestedObject("led"));
 }
 
 void fillStatusJson(JsonDocument &doc) {
@@ -197,15 +279,7 @@ void fillStatusJson(JsonDocument &doc) {
   JsonArray mid = sr.createNestedArray("matchedIds");
   for (int id : inv.matched_ids) mid.add(id);
 
-  JsonObject led = root.createNestedObject("led");
-  led["pin"] = settings.led_pin;
-  led["brightness"] = settings.brightness;
-  led["highlightColor"] = settings.highlight_color;
-  led["pulse"] = settings.pulse;
-  led["rows"] = settings.rows;
-  led["cols"] = settings.cols;
-  led["pixelsPerSpool"] = settings.pixels_per_spool;
-  led["count"] = buddyLedCount();
+  fillLedJson(root.createNestedObject("led"));
 
   JsonObject ota = root.createNestedObject("ota");
   ota["active"] = s_otaUp.active;
@@ -306,17 +380,6 @@ void handlePutBambuddy() {
       }
     }
   }
-  if (body.containsKey("shelfName")) {
-    const char *shelf = body["shelfName"] | "";
-    if (strlen(shelf) == 0 || strlen(shelf) >= sizeof(settings.shelf_name)) {
-      return sendError(400, "Regalname muss 1-31 Zeichen lang sein.");
-    }
-    if (strcmp(settings.shelf_name, shelf) != 0) {
-      copyStr(settings.shelf_name, sizeof(settings.shelf_name), shelf);
-      changed = true;
-      reboot = true;
-    }
-  }
   if (body.containsKey("rows") || body.containsKey("cols") || body.containsKey("pixelsPerSpool")) {
     int rows = body.containsKey("rows") ? (int) body["rows"].as<int>() : settings.rows;
     int cols = body.containsKey("cols") ? (int) body["cols"].as<int>() : settings.cols;
@@ -338,10 +401,10 @@ void handlePutBambuddy() {
 
   if (changed) {
     settingsSave();
-    LOG_I("Bambuddy-Konfiguration gespeichert (URL=%s, Regal=%s, %dx%d, %d Pixel)", settings.bambuddy_url,
-          settings.shelf_name, settings.rows, settings.cols, settings.pixels_per_spool);
+    LOG_I("Bambuddy-Konfiguration gespeichert (URL=%s, %dx%d, %d Pixel/Spule)", settings.bambuddy_url,
+          settings.rows, settings.cols, settings.pixels_per_spool);
     if (reboot) scheduleReboot(1200);
-    else inventoryFetch();
+    else inventoryRequestRefresh();
   }
   DynamicJsonDocument doc(6144);
   fillConfigResponse(doc, reboot);
@@ -349,47 +412,90 @@ void handlePutBambuddy() {
 }
 
 void handlePutLed() {
-  DynamicJsonDocument body(1024);
+  DynamicJsonDocument body(4096);
   String err;
   if (!readJsonBody(body, err)) return sendError(400, err.c_str());
   if (!body.is<JsonObject>()) return sendError(400, "Ungültiger Request");
-  bool changed = false;
 
-  if (body.containsKey("pin")) {
-    int pin = body["pin"].as<int>();
-    if (pin < 0 || pin > 48) return sendError(400, "GPIO muss zwischen 0 und 48 liegen.");
-    if (pin != settings.led_pin) {
-      settings.led_pin = pin;
-      changed = true;
-    }
-  }
+  BuddySettings next = settings;
   if (body.containsKey("brightness")) {
-    int b = body["brightness"].as<int>();
+    int b = body["brightness"] | -1;
     if (b < 0 || b > 100) return sendError(400, "Helligkeit muss zwischen 0 und 100 Prozent liegen.");
-    if (b != settings.brightness) {
-      settings.brightness = (uint8_t) b;
-      changed = true;
-    }
+    next.brightness = (uint8_t) b;
   }
   if (body.containsKey("highlightColor")) {
     const char *color = body["highlightColor"] | "";
     if (!validHexColor(color)) return sendError(400, "Farbe muss das Format #RRGGBB haben.");
-    if (strcasecmp(settings.highlight_color, color) != 0) {
-      copyStr(settings.highlight_color, sizeof(settings.highlight_color), color);
-      changed = true;
-    }
+    copyStr(next.highlight_color, sizeof(next.highlight_color), color);
   }
   if (body.containsKey("pulse")) {
-    bool pulse = body["pulse"].as<bool>();
-    if (pulse != settings.pulse) {
-      settings.pulse = pulse;
-      changed = true;
+    next.pulse = body["pulse"].as<bool>();
+  }
+  if (body.containsKey("statusLedEnabled")) {
+    next.status_led_enabled = body["statusLedEnabled"].as<bool>();
+  }
+  if (body.containsKey("statusLedPin")) {
+    int pin = body["statusLedPin"] | -1;
+    if (!buddyPinAllowedForLed(pin)) {
+      return sendError(400, "Status-LED: GPIO ist belegt. Erlaubt: 10, 11, 12, 13, 17, 18.");
+    }
+    next.status_led_pin = pin;
+  }
+
+  if (body.containsKey("shelves")) {
+    if (!body["shelves"].is<JsonArray>()) return sendError(400, "shelves muss eine Liste sein.");
+    JsonArray arr = body["shelves"].as<JsonArray>();
+    if (arr.size() > BUDDYSEARCH_MAX_SHELVES) {
+      char msg[64];
+      snprintf(msg, sizeof(msg), "Es werden maximal %d Regale unterstützt.", BUDDYSEARCH_MAX_SHELVES);
+      return sendError(400, msg);
+    }
+    for (size_t i = 0; i < arr.size(); i++) {
+      if (!arr[i].is<JsonObject>()) return sendError(400, "Ungültiger Regaleintrag.");
+      JsonObject o = arr[i];
+      ShelfConfig &sh = next.shelves[i];
+      if (o.containsKey("name")) {
+        const char *nm = o["name"] | "";
+        if (strlen(nm) >= sizeof(sh.name)) return sendError(400, "Regalname darf maximal 31 Zeichen lang sein.");
+        copyStr(sh.name, sizeof(sh.name), nm);
+        trimInPlace(sh.name);
+        if (strlen(sh.name) == 0 && (o["enabled"] | false)) {
+          char msg[64];
+          snprintf(msg, sizeof(msg), "Regal %u braucht einen Namen.", (unsigned) (i + 1));
+          return sendError(400, msg);
+        }
+      }
+      if (o.containsKey("pin")) {
+        int pin = o["pin"] | -1;
+        if (!buddyPinAllowedForLed(pin)) {
+          return sendError(400, "Regal-GPIO ist belegt. Erlaubt: 10, 11, 12, 13, 17, 18.");
+        }
+        sh.led_pin = pin;
+      }
+      if (o.containsKey("enabled")) {
+        sh.enabled = o["enabled"].as<bool>();
+      }
     }
   }
+
+  char validationError[96] = "";
+  bool shelvesChanged = shelfConfigChanged(next, settings);
+  if ((shelvesChanged || body.containsKey("statusLedEnabled") || body.containsKey("statusLedPin")) &&
+      !validateShelves(next, validationError, sizeof(validationError))) {
+    return sendError(400, validationError);
+  }
+
+  bool changed = next.brightness != settings.brightness || next.pulse != settings.pulse ||
+                 strcasecmp(next.highlight_color, settings.highlight_color) != 0 ||
+                 next.status_led_enabled != settings.status_led_enabled ||
+                 next.status_led_pin != settings.status_led_pin || shelvesChanged;
   if (changed) {
+    settings = next;
     settingsSave();
-    LOG_I("LED-Konfiguration gespeichert (GPIO %d, Helligkeit %u%%, Farbe %s, Puls %s)",
-          settings.led_pin, settings.brightness, settings.highlight_color, settings.pulse ? "an" : "aus");
+    LOG_I("LED-Konfiguration gespeichert (%d Regal(e), Helligkeit %u%%, Farbe %s, Puls %s, Status-LED %s an GPIO %d)",
+          buddyEnabledShelves(), settings.brightness, settings.highlight_color, settings.pulse ? "an" : "aus",
+          settings.status_led_enabled ? "an" : "aus", settings.status_led_pin);
+    if (shelvesChanged) inventoryRequestRefresh();
   }
   DynamicJsonDocument doc(6144);
   fillConfigResponse(doc, false);
@@ -480,6 +586,7 @@ void failOta(const char *msg) {
   s_otaUp.failed = true;
   s_otaUp.ok = false;
   s_otaUp.active = false;
+  buddyLedsSetOtaActive(false);
   LOG_E("OTA fehlgeschlagen: %s", s_otaUp.error);
 }
 
@@ -489,6 +596,7 @@ void handleOtaUpload() {
     case UPLOAD_FILE_START: {
       memset(&s_otaUp, 0, sizeof(s_otaUp));
       s_otaUp.active = true;
+      buddyLedsSetOtaActive(true);
       int contentLen = server.clientContentLength();
       s_otaUp.total = contentLen > 600 ? (size_t) contentLen - 400 : 0;
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
@@ -527,12 +635,14 @@ void handleOtaUpload() {
       }
       s_otaUp.active = false;
       s_otaUp.ok = true;
+      buddyLedsSetOtaActive(false);
       LOG_I("OTA-Abbild geschrieben (%u Bytes)", (unsigned) s_otaUp.written);
       break;
     }
     case UPLOAD_FILE_ABORTED: {
       s_otaUp.completed = true;
       Update.abort();
+      buddyLedsSetOtaActive(false);
       if (!s_otaUp.failed) failOta("Upload wurde abgebrochen.");
       break;
     }
