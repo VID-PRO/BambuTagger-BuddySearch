@@ -76,8 +76,8 @@ function BambuddyCard() {
       </div>
       {cfg.apiKeySet && (
         <p className="field-hint">
-          Ein neuer API-Key wird beim Speichern übernommen. Der Bestand wird danach automatisch alle 30 Sekunden
-          aktualisiert.
+          Der Bestand wird beim Start einmalig geladen und danach nur auf Befehl aktualisiert („Bestand jetzt
+          laden“ bzw. „Bestand aktualisieren“).
         </p>
       )}
     </Card>

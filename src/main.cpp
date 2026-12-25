@@ -25,7 +25,6 @@ LGFX lcd;
 
 namespace {
 
-constexpr uint32_t INVENTORY_REFRESH_MS = 30000;
 TaskHandle_t s_ledTask = nullptr;
 TaskHandle_t s_inventoryTask = nullptr;
 
@@ -63,25 +62,28 @@ void migrateConsoleWifi() {
 
 void inventoryTask(void *param) {
   (void) param;
-  uint32_t lastFetch = 0;
+  bool initialDone = false;
   for (;;) {
+    bool requested = inventoryConsumeRefreshRequest();
     if (!networkStaConnected()) {
-      lastFetch = 0;
-      vTaskDelay(pdMS_TO_TICKS(500));
+      vTaskDelay(pdMS_TO_TICKS(250));
       continue;
     }
     if (!inventoryConfigured()) {
-      inventoryFetch();  // sets the "not configured" status locally
-      lastFetch = 0;
-      vTaskDelay(pdMS_TO_TICKS(1000));
+      if (!initialDone || requested) {
+        inventoryFetch();  // sets the "not configured" status locally
+        initialDone = true;
+      }
+      vTaskDelay(pdMS_TO_TICKS(250));
       continue;
     }
-    bool requested = inventoryConsumeRefreshRequest();
-    if (requested || lastFetch == 0 || (uint32_t) (millis() - lastFetch) >= INVENTORY_REFRESH_MS) {
-      lastFetch = millis();
+    // Update inventory once after boot/WiFi connect; afterwards only on
+    // explicit request (web/display refresh button, config changes).
+    if (!initialDone || requested) {
+      initialDone = true;
       inventoryFetch();
     }
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(250));
   }
 }
 

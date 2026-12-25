@@ -7,12 +7,15 @@
 #include <string.h>
 #include <strings.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
 #include "../BuddyLeds.h"
 #include "../Inventory.h"
 #include "../Settings.h"
+#include "../logbuf.h"
+#include "icon_search_help.h"
 #include "logo_small.h"
 #include "version.h"
 
@@ -59,6 +62,7 @@ inline lv_color_t col(uint32_t rgb) { return lv_color_hex(rgb); }
 lv_obj_t *s_pages[4] = {nullptr, nullptr, nullptr, nullptr};
 lv_obj_t *s_navBtns[4] = {nullptr, nullptr, nullptr, nullptr};
 lv_obj_t *s_navIcons[4] = {nullptr, nullptr, nullptr, nullptr};
+bool s_navIconIsImage[4] = {false, false, false, false};
 lv_obj_t *s_navLabels[4] = {nullptr, nullptr, nullptr, nullptr};
 lv_obj_t *s_hdrTitle = nullptr;
 lv_obj_t *s_hdrIcons[3] = {nullptr, nullptr, nullptr};  // WLAN, Bambuddy, LED
@@ -66,9 +70,25 @@ lv_obj_t *s_statusDot = nullptr;
 lv_obj_t *s_statusLbl = nullptr;
 
 lv_obj_t *s_modal = nullptr;
+lv_obj_t *s_modalTitle = nullptr;
 lv_obj_t *s_searchTa = nullptr;
 lv_obj_t *s_modalHint = nullptr;
 lv_obj_t *s_kbShiftBtn = nullptr;
+
+lv_obj_t *s_wifiModal = nullptr;
+lv_obj_t *s_wifiList = nullptr;
+
+// Shared text-input modal modes: 0=search, 1=WiFi SSID, 2=WiFi password, 3=hostname
+int s_inputMode = 0;
+char s_wifiSsidDraft[33] = "";
+char s_wifiPassDraft[65] = "";
+char s_wifiHostDraft[32] = "";
+char s_wifiMsg[128] = "";
+uint32_t s_wifiMsgColor = C_MUTED;
+bool s_wifiScanning = false;
+uint32_t s_wifiScanStartMs = 0;
+uint32_t s_uiRebootAt = 0;
+char s_wifiScanNames[20][33];
 
 lv_obj_t *s_otaOverlay = nullptr;
 lv_obj_t *s_otaBar = nullptr;
@@ -100,6 +120,9 @@ void modalClose();
 void refreshModalHint(const InventorySnapshot &snap);
 void pollState();
 void searchTaChanged();
+void openInputModal(int mode);
+bool openWifiScanModal(int n);
+void setWifiMsg(const char *msg, uint32_t color);
 
 // ---- Small helpers ---------------------------------------------------------
 uint32_t parseHex6(const std::string &hex, uint32_t fallback = 0x808080) {
@@ -384,9 +407,118 @@ void modalClearCb(lv_event_t *e) {
 void searchTaChanged() {
   if (!s_searchTa) return;
   const char *txt = lv_textarea_get_text(s_searchTa);
-  inventorySetSearch(txt ? txt : "");
+  if (!txt) txt = "";
+  if (s_inputMode == 0) {
+    inventorySetSearch(txt);
+    refreshModalHint(inventorySnapshot());
+  } else if (s_inputMode == 1) {
+    strlcpy(s_wifiSsidDraft, txt, sizeof(s_wifiSsidDraft));
+  } else if (s_inputMode == 2) {
+    strlcpy(s_wifiPassDraft, txt, sizeof(s_wifiPassDraft));
+  } else if (s_inputMode == 3) {
+    strlcpy(s_wifiHostDraft, txt, sizeof(s_wifiHostDraft));
+  }
   lv_textarea_set_cursor_pos(s_searchTa, LV_TEXTAREA_CURSOR_LAST);
-  refreshModalHint(inventorySnapshot());
+}
+
+// ---- WiFi configuration callbacks -----------------------------------------
+void fieldClickCb(lv_event_t *e) {
+  int mode = (int) (intptr_t) lv_event_get_user_data(e);
+  openInputModal(mode);
+}
+
+void setWifiMsg(const char *msg, uint32_t color) {
+  strlcpy(s_wifiMsg, msg ? msg : "", sizeof(s_wifiMsg));
+  s_wifiMsgColor = color;
+  s_pageDirty[3] = true;
+}
+
+void trimCopyUi(char *dst, size_t dstLen, const char *src) {
+  if (!dst || dstLen == 0) return;
+  if (!src) src = "";
+  while (*src == ' ' || *src == '\t') src++;
+  size_t n = strlen(src);
+  while (n > 0 && (src[n - 1] == ' ' || src[n - 1] == '\t')) n--;
+  if (n >= dstLen) n = dstLen - 1;
+  memcpy(dst, src, n);
+  dst[n] = '\0';
+}
+
+void wifiSaveCb(lv_event_t *e) {
+  (void) e;
+  char ssid[33];
+  char host[32];
+  trimCopyUi(ssid, sizeof(ssid), s_wifiSsidDraft);
+  trimCopyUi(host, sizeof(host), s_wifiHostDraft);
+  for (char *p = host; *p; p++) {
+    if (*p >= 'A' && *p <= 'Z') *p = (char) (*p - 'A' + 'a');
+  }
+  if (!ssid[0]) {
+    setWifiMsg("Bitte einen WLAN-Namen eingeben.", C_RED);
+    return;
+  }
+  if (strlen(host) < 3 || strlen(host) > 31 ||
+      !((host[0] >= 'a' && host[0] <= 'z') || (host[0] >= 'A' && host[0] <= 'Z'))) {
+    setWifiMsg("Hostname: 3-31 Zeichen, Beginn mit Buchstabe.", C_RED);
+    return;
+  }
+  for (char *p = host; *p; p++) {
+    char c = *p;
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+      setWifiMsg("Hostname: nur Buchstaben, Ziffern und Bindestrich.", C_RED);
+      return;
+    }
+  }
+  if (s_wifiPassDraft[0] != '\0') {
+    size_t plen = strlen(s_wifiPassDraft);
+    if (plen < 8) {
+      setWifiMsg("WLAN-Passwort: mindestens 8 Zeichen (oder leer lassen).", C_RED);
+      return;
+    }
+    if (plen >= sizeof(settings.wifi_password)) {
+      setWifiMsg("WLAN-Passwort ist zu lang.", C_RED);
+      return;
+    }
+    strlcpy(settings.wifi_password, s_wifiPassDraft, sizeof(settings.wifi_password));
+  }
+  strlcpy(settings.wifi_ssid, ssid, sizeof(settings.wifi_ssid));
+  strlcpy(settings.hostname, host, sizeof(settings.hostname));
+  settingsSave();
+  LOG_I("WLAN ueber Display gespeichert: SSID=%s Host=%s Passwort=%s", settings.wifi_ssid,
+        settings.hostname, s_wifiPassDraft[0] ? "neu" : "unveraendert");
+  s_wifiPassDraft[0] = '\0';
+  setWifiMsg("Gespeichert - Neustart...", C_ACCENT);
+  s_uiRebootAt = millis() + 1800;
+}
+
+void wifiScanCb(lv_event_t *e) {
+  (void) e;
+  if (s_wifiScanning) return;
+  WiFi.scanDelete();
+  int r = WiFi.scanNetworks(true, true);
+  if (r == WIFI_SCAN_FAILED) {
+    setWifiMsg("WLAN-Suche konnte nicht gestartet werden.", C_RED);
+    return;
+  }
+  s_wifiScanning = true;
+  s_wifiScanStartMs = millis();
+  setWifiMsg("Suche WLAN-Netze...", C_AMBER);
+}
+
+void wifiModalCloseCb(lv_event_t *e) {
+  (void) e;
+  if (s_wifiModal) lv_obj_add_flag(s_wifiModal, LV_OBJ_FLAG_HIDDEN);
+  s_pageDirty[3] = true;
+}
+
+void wifiSelectCb(lv_event_t *e) {
+  const char *ssid = (const char *) lv_event_get_user_data(e);
+  if (ssid && ssid[0]) {
+    strlcpy(s_wifiSsidDraft, ssid, sizeof(s_wifiSsidDraft));
+    setWifiMsg("WLAN ausgewaehlt - Passwort eingeben", C_ACCENT);
+  }
+  if (s_wifiModal) lv_obj_add_flag(s_wifiModal, LV_OBJ_FLAG_HIDDEN);
+  s_pageDirty[3] = true;
 }
 
 void kbCharCb(lv_event_t *e) {
@@ -655,9 +787,15 @@ void buildSearchPage() {
   lv_obj_t *searchBox = makeBox(page, 8, 8, 484, 36, C_CARD, 8, 1, C_BORDER);
   lv_obj_add_flag(searchBox, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(searchBox, openSearchCb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *sIcon = lv_image_create(searchBox);
+  lv_image_set_src(sIcon, &buddy_icon_search_help);
+  lv_obj_set_pos(sIcon, 8, 3);
+  lv_obj_remove_flag(sIcon, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_image_recolor(sIcon, col(C_MUTED), 0);
+  lv_obj_set_style_image_recolor_opa(sIcon, LV_OPA_COVER, 0);
   lv_obj_t *searchLbl = addLabel(searchBox,
                                  snap.query.empty() ? "Spulen suchen..." : snap.query.c_str(),
-                                 12, 8, 428, &lv_font_montserrat_16,
+                                 44, 8, 392, &lv_font_montserrat_16,
                                  snap.query.empty() ? C_DIM : C_TEXT);
   setDots(searchLbl);
   if (!snap.query.empty()) {
@@ -1127,85 +1265,92 @@ void buildLedPage() {
 }
 
 // ---- Network page ----------------------------------------------------------
+lv_obj_t *makeTouchField(lv_obj_t *parent, int y, const char *label, const char *value,
+                         uint32_t valueColor, int mode) {
+  lv_obj_t *box = makeBox(parent, 12, y, 368, 44, C_CARD_IN, 8, 1, C_BORDER);
+  lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(box, fieldClickCb, LV_EVENT_CLICKED, (void*) (intptr_t) mode);
+  addLabel(box, label, 12, 4, 344, &lv_font_montserrat_12, C_MUTED);
+  lv_obj_t *v = addLabel(box, value, 12, 20, 344, &lv_font_montserrat_16, valueColor);
+  setDots(v);
+  return box;
+}
+
 void buildNetworkPage() {
   lv_obj_t *page = s_pages[3];
   lv_obj_clean(page);
   InventorySnapshot snap = inventorySnapshot();
   bool sta = WiFi.status() == WL_CONNECTED;
   bool apMode = (WiFi.getMode() & WIFI_AP) && WiFi.softAPIP() != IPAddress(0, 0, 0, 0);
-  char buf[192];
+  char buf[224];
 
-  lv_obj_t *left = makeBox(page, 8, 8, 384, 332, C_CARD, 6, 0, C_CARD);
-  addLabel(left, "Verbindung", 0, 5, 384, &lv_font_montserrat_20, C_ACCENT, LV_TEXT_ALIGN_CENTER);
-  makeBox(left, 0, 33, 384, 1, C_BORDER, 0, 0, C_BORDER);
+  // Left card: editable WLAN / hostname configuration on the touchscreen
+  lv_obj_t *left = makeBox(page, 8, 8, 392, 332, C_CARD, 6, 0, C_CARD);
+  addLabel(left, "WLAN einrichten", 0, 5, 392, &lv_font_montserrat_20, C_ACCENT,
+           LV_TEXT_ALIGN_CENTER);
+  makeBox(left, 0, 33, 392, 1, C_BORDER, 0, 0, C_BORDER);
+
+  makeTouchField(left, 42, "WLAN-NAME", s_wifiSsidDraft[0] ? s_wifiSsidDraft : "(nicht gesetzt)",
+                 s_wifiSsidDraft[0] ? C_TEXT : C_DIM, 1);
+  if (s_wifiPassDraft[0]) {
+    makeTouchField(left, 92, "WLAN-PASSWORT", "****** (wird geaendert)", C_ACCENT, 2);
+  } else if (settings.wifi_password[0]) {
+    makeTouchField(left, 92, "WLAN-PASSWORT", "gesetzt (leer lassen = behalten)", C_MUTED, 2);
+  } else {
+    makeTouchField(left, 92, "WLAN-PASSWORT", "(kein Passwort)", C_DIM, 2);
+  }
+  makeTouchField(left, 142, "HOSTNAME (mDNS)",
+                 s_wifiHostDraft[0] ? s_wifiHostDraft : settings.hostname, C_TEXT, 3);
+
+  makeButton(left, s_wifiScanning ? "Suche..." : "WLAN suchen", 12, 196, 176, 38, false,
+             wifiScanCb, nullptr, 16);
+  makeButton(left, "Speichern", 196, 196, 184, 38, true, wifiSaveCb, nullptr, 16);
+
+  if (s_wifiMsg[0]) {
+    lv_obj_t *msg = addLabel(left, s_wifiMsg, 12, 244, 368, &lv_font_montserrat_12,
+                             s_wifiMsgColor);
+    setWrap(msg);
+  } else {
+    lv_obj_t *msg = addLabel(left, "Aenderungen an WLAN oder Hostname erfordern einen Neustart.",
+                             12, 244, 368, &lv_font_montserrat_12, C_DIM);
+    setWrap(msg);
+  }
+  lv_obj_t *hint = addLabel(left,
+                            "Tippe ein Feld zum Bearbeiten. Passwort leer lassen, um es zu behalten.",
+                            12, 292, 368, &lv_font_montserrat_12, C_DIM);
+  setWrap(hint);
+
+  // Right card: current connection state
+  lv_obj_t *right = makeBox(page, 400, 8, 392, 332, C_CARD, 6, 0, C_CARD);
+  addLabel(right, "Verbindung", 0, 5, 392, &lv_font_montserrat_20, C_ACCENT, LV_TEXT_ALIGN_CENTER);
+  makeBox(right, 0, 33, 392, 1, C_BORDER, 0, 0, C_BORDER);
   int y = 42;
   const int step = 26;
-  const int lx = 12, lblW = 112, valW = 244;
+  const int rx = 12, rlblW = 132, rvalW = 236;
   const char *mode = (sta && apMode) ? "WLAN + Hotspot" : sta ? "WLAN verbunden" : apMode ? "Hotspot-Modus" : "offline";
-  addInfoRow(left, lx, y, lblW, valW, "Modus", mode, sta ? C_ACCENT : (apMode ? C_AMBER : C_RED));
+  addInfoRow(right, rx, y, rlblW, rvalW, "Modus", mode, sta ? C_ACCENT : (apMode ? C_AMBER : C_RED));
   y += step;
-  addInfoRow(left, lx, y, lblW, valW, "WLAN-SSID",
+  addInfoRow(right, rx, y, rlblW, rvalW, "WLAN-SSID",
              sta ? WiFi.SSID().c_str() : (settings.wifi_ssid[0] ? settings.wifi_ssid : "-"));
   y += step;
-  addInfoRow(left, lx, y, lblW, valW, "IP-Adresse", sta ? WiFi.localIP().toString().c_str() : "-");
+  addInfoRow(right, rx, y, rlblW, rvalW, "IP-Adresse", sta ? WiFi.localIP().toString().c_str() : "-");
   y += step;
   if (sta) snprintf(buf, sizeof(buf), "%d dBm", (int) WiFi.RSSI());
   else strlcpy(buf, "-", sizeof(buf));
-  addInfoRow(left, lx, y, lblW, valW, "Signal", buf);
-  y += step;
-  snprintf(buf, sizeof(buf), "%s.local", settings.hostname);
-  addInfoRow(left, lx, y, lblW, valW, "Hostname", buf);
+  addInfoRow(right, rx, y, rlblW, rvalW, "Signal", buf);
   y += step;
   snprintf(buf, sizeof(buf), "http://%s.local/", settings.hostname);
-  addInfoRow(left, lx, y, lblW, valW, "Web-UI", buf, C_ACCENT);
+  addInfoRow(right, rx, y, rlblW, rvalW, "Web-UI", buf, C_ACCENT);
   y += step;
-  addInfoRow(left, lx, y, lblW, valW, "Bambuddy",
+  addInfoRow(right, rx, y, rlblW, rvalW, "Hotspot", apMode ? "aktiv" : "inaktiv",
+             apMode ? C_ACCENT : C_MUTED);
+  y += step;
+  addInfoRow(right, rx, y, rlblW, rvalW, "Bambuddy",
              snap.configured ? settings.bambuddy_url : "nicht konfiguriert",
              snap.configured ? C_TEXT : C_AMBER);
-  y += step;
-  if (snap.loaded) snprintf(buf, sizeof(buf), "%u Spulen", (unsigned) snap.spools.size());
-  else strlcpy(buf, "-", sizeof(buf));
-  addInfoRow(left, lx, y, lblW, valW, "Bestand", buf);
-  lv_obj_t *lhint = addLabel(left, "WLAN, Bambuddy, Regale und LEDs werden in der Weboberflaeche unter Einstellungen konfiguriert.",
-                             12, 262, 360, &lv_font_montserrat_12, C_DIM);
-  setWrap(lhint);
-
-  lv_obj_t *right = makeBox(page, 400, 8, 392, 332, C_CARD, 6, 0, C_CARD);
-  addLabel(right, "Hotspot & Web", 0, 5, 392, &lv_font_montserrat_20, C_ACCENT, LV_TEXT_ALIGN_CENTER);
-  makeBox(right, 0, 33, 392, 1, C_BORDER, 0, 0, C_BORDER);
-  y = 42;
-  const int rx = 12, rlblW = 132, rvalW = 236;
-  addInfoRow(right, rx, y, rlblW, rvalW, "Hotspot-Name", settings.ap_ssid,
-             apMode ? C_ACCENT : C_MUTED);
-  y += step;
-  snprintf(buf, sizeof(buf), "%s.local", settings.hostname);
-  addInfoRow(right, rx, y, rlblW, rvalW, "mDNS", buf);
-  y += step;
-  addInfoRow(right, rx, y, rlblW, rvalW, "Hotspot-IP",
-             apMode ? WiFi.softAPIP().toString().c_str() : "-", apMode ? C_ACCENT : C_MUTED);
-  y += step;
-  addInfoRow(right, rx, y, rlblW, rvalW, "Hotspot-Status", apMode ? "aktiv" : "inaktiv",
-             apMode ? C_ACCENT : C_MUTED);
-  y += step;
-  if (apMode) snprintf(buf, sizeof(buf), "%d verbunden", (int) WiFi.softAPgetStationNum());
-  else strlcpy(buf, "-", sizeof(buf));
-  addInfoRow(right, rx, y, rlblW, rvalW, "Clients", buf);
-  y += step;
-  addInfoRow(right, rx, y, rlblW, rvalW, "Hotspot-Passwort", apMode ? settings.ap_password : "-",
-             C_MUTED);
-  y += step;
-  addInfoRow(right, rx, y, rlblW, rvalW, "Web-UI", "Port 80 (HTTP)", C_MUTED);
-
-  if (apMode) {
-    snprintf(buf, sizeof(buf),
-             "Mit dem Hotspot verbinden und http://%s im Browser oeffnen. Dort WLAN, Bambuddy und LED-Band einrichten.",
-             WiFi.softAPIP().toString().c_str());
-  } else {
-    snprintf(buf, sizeof(buf),
-             "Weboberflaeche im Heimnetz unter http://%s.local oder http://%s erreichbar.",
-             settings.hostname, sta ? WiFi.localIP().toString().c_str() : "IP");
-  }
-  lv_obj_t *rhint = addLabel(right, buf, 12, 268, 368, &lv_font_montserrat_12, C_DIM);
+  lv_obj_t *rhint = addLabel(right,
+                             "Bambuddy, Regale, Raster und LEDs werden weiterhin in der Weboberflaeche unter Einstellungen konfiguriert.",
+                             12, 238, 368, &lv_font_montserrat_12, C_DIM);
   setWrap(rhint);
 }
 
@@ -1233,7 +1378,14 @@ void showTab(int tab) {
     if (s_navBtns[i]) {
       bool act = i == tab;
       lv_obj_set_style_bg_color(s_navBtns[i], col(act ? C_BG : C_BAR), 0);
-      if (s_navIcons[i]) lv_obj_set_style_text_color(s_navIcons[i], col(act ? C_ACCENT : C_DIM), 0);
+      if (s_navIcons[i]) {
+        if (s_navIconIsImage[i]) {
+          lv_obj_set_style_image_recolor(s_navIcons[i], col(act ? C_ACCENT : C_DIM), 0);
+          lv_obj_set_style_image_recolor_opa(s_navIcons[i], LV_OPA_COVER, 0);
+        } else {
+          lv_obj_set_style_text_color(s_navIcons[i], col(act ? C_ACCENT : C_DIM), 0);
+        }
+      }
       if (s_navLabels[i]) lv_obj_set_style_text_color(s_navLabels[i], col(act ? C_ACCENT : C_DIM), 0);
     }
   }
@@ -1241,9 +1393,9 @@ void showTab(int tab) {
   s_lastStatusTickMs = millis();
 }
 
-// ---- Search modal / keyboard ----------------------------------------------
+// ---- Shared text modal / keyboard ------------------------------------------
 void refreshModalHint(const InventorySnapshot &snap) {
-  if (!s_modalHint) return;
+  if (!s_modalHint || s_inputMode != 0) return;
   char buf[96];
   if (snap.query.empty()) {
     strlcpy(buf, "Tippe einen Suchbegriff", sizeof(buf));
@@ -1261,23 +1413,114 @@ void refreshModalHint(const InventorySnapshot &snap) {
   lv_label_set_text(s_modalHint, buf);
 }
 
-void modalOpen() {
+void openInputModal(int mode) {
   if (!s_modal || !s_searchTa) return;
+  s_inputMode = mode;
   InventorySnapshot snap = inventorySnapshot();
-  lv_textarea_set_text(s_searchTa, snap.query.c_str());
+  const char *title = "Spulen suchen";
+  const char *ph = "Material, Marke, Farbe, #ID oder Ort...";
+  const char *hint = "";
+  const char *initial = snap.query.c_str();
+  int maxLen = 64;
+  if (mode == 1) {
+    title = "WLAN-Name";
+    ph = "WLAN-Name (SSID)";
+    hint = "2,4-GHz-WLAN-Name eingeben";
+    initial = s_wifiSsidDraft;
+    maxLen = 32;
+  } else if (mode == 2) {
+    title = "WLAN-Passwort";
+    ph = "Neues Passwort (leer = behalten)";
+    hint = "Leer lassen = bisheriges Passwort behalten";
+    initial = s_wifiPassDraft;
+    maxLen = 64;
+  } else if (mode == 3) {
+    title = "Hostname";
+    ph = "bambutagger-buddysearch";
+    hint = "3-31 Zeichen, Buchstaben/Ziffern/Bindestrich";
+    initial = s_wifiHostDraft;
+    maxLen = 31;
+  }
+  lv_textarea_set_password_mode(s_searchTa, mode == 2);
+  lv_textarea_set_max_length(s_searchTa, (uint32_t) maxLen);
+  lv_textarea_set_placeholder_text(s_searchTa, ph);
+  lv_textarea_set_text(s_searchTa, initial ? initial : "");
   lv_textarea_set_cursor_pos(s_searchTa, LV_TEXTAREA_CURSOR_LAST);
+  if (s_modalTitle) lv_label_set_text(s_modalTitle, title);
+  if (s_modalHint && mode != 0) {
+    lv_label_set_text(s_modalHint, hint);
+    lv_obj_set_style_text_color(s_modalHint, col(C_DIM), 0);
+  }
   s_modalOpen = true;
   lv_obj_remove_flag(s_modal, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(s_modal);
   lv_obj_add_state(s_searchTa, LV_STATE_FOCUSED);
-  refreshModalHint(snap);
+  if (mode == 0) refreshModalHint(snap);
 }
+
+void modalOpen() { openInputModal(0); }
 
 void modalClose() {
   if (!s_modal) return;
+  bool wasWifiField = s_modalOpen && s_inputMode != 0;
   s_modalOpen = false;
   lv_obj_add_flag(s_modal, LV_OBJ_FLAG_HIDDEN);
   if (s_searchTa) lv_obj_remove_state(s_searchTa, LV_STATE_FOCUSED);
+  s_inputMode = 0;
+  if (wasWifiField) s_pageDirty[3] = true;
+}
+
+bool openWifiScanModal(int n) {
+  if (!s_wifiModal || !s_wifiList) return false;
+  struct NetEntry {
+    char ssid[33];
+    int rssi;
+    uint8_t auth;
+  };
+  std::vector<NetEntry> nets;
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    if (ssid.length() == 0 || ssid.length() > 32) continue;
+    bool dup = false;
+    for (const auto &e : nets) {
+      if (ssid.equals(e.ssid)) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) continue;
+    NetEntry e{};
+    strlcpy(e.ssid, ssid.c_str(), sizeof(e.ssid));
+    e.rssi = WiFi.RSSI(i);
+    e.auth = (uint8_t) WiFi.encryptionType(i);
+    nets.push_back(e);
+  }
+  std::sort(nets.begin(), nets.end(),
+            [](const NetEntry &a, const NetEntry &b) { return a.rssi > b.rssi; });
+  if (nets.size() > 20) nets.resize(20);
+  if (nets.empty()) {
+    setWifiMsg("Keine WLAN-Netze gefunden.", C_AMBER);
+    return false;
+  }
+  lv_obj_clean(s_wifiList);
+  for (size_t i = 0; i < nets.size(); i++) {
+    strlcpy(s_wifiScanNames[i], nets[i].ssid, sizeof(s_wifiScanNames[i]));
+    lv_obj_t *row = makeBox(s_wifiList, 0, 0, 560, 44, C_CARD_IN, 6, 1, C_BORDER);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(row, wifiSelectCb, LV_EVENT_CLICKED, (void *) s_wifiScanNames[i]);
+    lv_obj_t *l = addLabel(row, nets[i].ssid, 10, 4, 520, &lv_font_montserrat_16, C_TEXT);
+    setDots(l);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    char sub[64];
+    snprintf(sub, sizeof(sub), "%s | %d dBm",
+             nets[i].auth == WIFI_AUTH_OPEN ? "offen" : "gesichert", nets[i].rssi);
+    lv_obj_t *sl = addLabel(row, sub, 10, 25, 520, &lv_font_montserrat_12, C_MUTED);
+    setDots(sl);
+    lv_obj_remove_flag(sl, LV_OBJ_FLAG_CLICKABLE);
+  }
+  lv_obj_remove_flag(s_wifiModal, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_move_foreground(s_wifiModal);
+  return true;
 }
 
 // ---- State polling ---------------------------------------------------------
@@ -1410,11 +1653,14 @@ void uiBegin() {
   lv_obj_remove_flag(logo, LV_OBJ_FLAG_CLICKABLE);
   s_hdrTitle = addLabel(hdr, "Spulensuche", 150, 11, 520, &lv_font_montserrat_16, C_TEXT,
                         LV_TEXT_ALIGN_CENTER);
-  const char *symbols[3] = {LV_SYMBOL_WIFI, LV_SYMBOL_DRIVE, LV_SYMBOL_TINT};
-  for (int i = 0; i < 3; i++) {
+  const char *symbols[2] = {LV_SYMBOL_WIFI, LV_SYMBOL_DRIVE};
+  for (int i = 0; i < 2; i++) {
     s_hdrIcons[i] = addLabel(hdr, symbols[i], 700 + i * 32, 7, 28, &lv_font_montserrat_24,
                              C_DIM, LV_TEXT_ALIGN_CENTER);
   }
+  // Third status indicator: LED strips active (text label is clearer than a symbol)
+  s_hdrIcons[2] = addLabel(hdr, "LED", 752, 13, 40, &lv_font_montserrat_12, C_DIM,
+                           LV_TEXT_ALIGN_CENTER);
 
   // Content pages
   lv_obj_t *content = makeBase(scr, 0, CONT_Y, SCR_W, CONT_H);
@@ -1433,7 +1679,7 @@ void uiBegin() {
   // Bottom navigation (SpoolBuddy: icon over label, active tab green on page bg)
   lv_obj_t *nav = makeBox(scr, 0, NAV_Y, SCR_W, NAV_H, C_BAR, 0, 0, C_BAR);
   const char *navTitles[4] = {"Suche", "Status", "LED", "Netzwerk"};
-  const char *navIcons[4] = {LV_SYMBOL_LIST, LV_SYMBOL_BARS, LV_SYMBOL_TINT, LV_SYMBOL_WIFI};
+  const char *navIcons[4] = {nullptr, LV_SYMBOL_BARS, LV_SYMBOL_SETTINGS, LV_SYMBOL_WIFI};
   const int btnW[4] = {200, 200, 200, 200};
   int bx = 0;
   for (int i = 0; i < 4; i++) {
@@ -1444,10 +1690,21 @@ void uiBegin() {
     lv_obj_set_style_pad_row(btn, 1, 0);
     lv_obj_add_event_cb(btn, navClickCb, LV_EVENT_CLICKED, (void*) (intptr_t) (i + 1));
     s_navBtns[i] = btn;
-    lv_obj_t *ic = lv_label_create(btn);
-    lv_label_set_text(ic, navIcons[i]);
-    lv_obj_set_style_text_font(ic, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(ic, col(C_DIM), 0);
+    lv_obj_t *ic = nullptr;
+    if (i == 0) {
+      ic = lv_image_create(btn);
+      lv_image_set_src(ic, &buddy_icon_search_help);
+      lv_obj_remove_flag(ic, LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_set_style_image_recolor(ic, col(C_DIM), 0);
+      lv_obj_set_style_image_recolor_opa(ic, LV_OPA_COVER, 0);
+      s_navIconIsImage[i] = true;
+    } else {
+      ic = lv_label_create(btn);
+      lv_label_set_text(ic, navIcons[i]);
+      lv_obj_set_style_text_font(ic, &lv_font_montserrat_24, 0);
+      lv_obj_set_style_text_color(ic, col(C_DIM), 0);
+      s_navIconIsImage[i] = false;
+    }
     s_navIcons[i] = ic;
     lv_obj_t *lb = lv_label_create(btn);
     lv_label_set_text(lb, navTitles[i]);
@@ -1466,7 +1723,7 @@ void uiBegin() {
   lv_obj_t *card = makeBox(s_modal, 0, SCR_H - SHEET_H, SCR_W, SHEET_H, C_CARD, 12, 2, C_BORDER);
   lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // swallow backdrop taps
   lv_obj_remove_flag(card, LV_OBJ_FLAG_EVENT_BUBBLE);
-  addLabel(card, "Spulen suchen", 8, 13, 420, &lv_font_montserrat_16, C_ACCENT);
+  s_modalTitle = addLabel(card, "Spulen suchen", 8, 13, 420, &lv_font_montserrat_16, C_ACCENT);
   s_modalHint = addLabel(card, "", 460, 16, 332, &lv_font_montserrat_12, C_DIM,
                          LV_TEXT_ALIGN_RIGHT);
   setDots(s_modalHint);
@@ -1495,11 +1752,38 @@ void uiBegin() {
   buildKeyboard(card);
   lv_obj_add_flag(s_modal, LV_OBJ_FLAG_HIDDEN);
 
+  // WLAN scan result modal
+  s_wifiModal = makeBox(scr, 0, 0, SCR_W, SCR_H, 0x000000, 0, 0, 0x000000);
+  lv_obj_set_style_bg_opa(s_wifiModal, LV_OPA_50, 0);
+  lv_obj_add_flag(s_wifiModal, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(s_wifiModal, wifiModalCloseCb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *wcard = makeBox(s_wifiModal, 100, 40, 600, 400, C_CARD, 12, 2, C_BORDER);
+  lv_obj_add_flag(wcard, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(wcard, LV_OBJ_FLAG_EVENT_BUBBLE);
+  addLabel(wcard, "WLAN auswaehlen", 16, 12, 400, &lv_font_montserrat_16, C_ACCENT);
+  makeButton(wcard, "Schliessen", 488, 8, 100, 32, false, wifiModalCloseCb, nullptr, 12);
+  s_wifiList = lv_obj_create(wcard);
+  lv_obj_set_pos(s_wifiList, 12, 52);
+  lv_obj_set_size(s_wifiList, 576, 336);
+  lv_obj_set_style_bg_opa(s_wifiList, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(s_wifiList, 0, 0);
+  lv_obj_set_style_radius(s_wifiList, 0, 0);
+  lv_obj_set_style_pad_all(s_wifiList, 0, 0);
+  lv_obj_set_style_pad_row(s_wifiList, 6, 0);
+  lv_obj_set_style_pad_right(s_wifiList, 4, 0);
+  lv_obj_set_style_shadow_width(s_wifiList, 0, 0);
+  lv_obj_set_scrollbar_mode(s_wifiList, LV_SCROLLBAR_MODE_AUTO);
+  lv_obj_set_scroll_dir(s_wifiList, LV_DIR_VER);
+  lv_obj_set_flex_flow(s_wifiList, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(s_wifiList, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  lv_obj_add_flag(s_wifiModal, LV_OBJ_FLAG_HIDDEN);
+
   // OTA progress overlay (above everything)
   buildOtaOverlay(scr);
 
   s_activeTab = 0;
   s_modalOpen = false;
+  s_inputMode = 0;
   s_selectedShelf[0] = '\0';
   s_shelfManual = false;
   s_lastSearchGen = 0;
@@ -1511,6 +1795,13 @@ void uiBegin() {
   s_lastTickMs = millis();
   s_lastPollMs = 0;
   s_lastStatusTickMs = millis();
+  strlcpy(s_wifiSsidDraft, settings.wifi_ssid, sizeof(s_wifiSsidDraft));
+  s_wifiPassDraft[0] = '\0';
+  strlcpy(s_wifiHostDraft, settings.hostname, sizeof(s_wifiHostDraft));
+  s_wifiMsg[0] = '\0';
+  s_wifiMsgColor = C_MUTED;
+  s_wifiScanning = false;
+  s_uiRebootAt = 0;
 
   pollState();
   showTab(0);
@@ -1520,6 +1811,28 @@ void uiLoop() {
   uint32_t now = millis();
   lv_tick_inc(now - s_lastTickMs);
   s_lastTickMs = now;
+
+  if (s_wifiScanning) {
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_FAILED) {
+      s_wifiScanning = false;
+      WiFi.scanDelete();
+      setWifiMsg("WLAN-Suche fehlgeschlagen.", C_RED);
+    } else if (n >= 0) {
+      s_wifiScanning = false;
+      bool opened = openWifiScanModal(n);
+      WiFi.scanDelete();
+      if (opened) {
+        s_wifiMsg[0] = '\0';
+        s_wifiMsgColor = C_MUTED;
+        s_pageDirty[3] = true;
+      }
+    } else if ((uint32_t) (now - s_wifiScanStartMs) > 20000UL) {
+      s_wifiScanning = false;
+      WiFi.scanDelete();
+      setWifiMsg("WLAN-Suche: Zeitueberschreitung.", C_RED);
+    }
+  }
 
   if (s_lastPollMs == 0 || (uint32_t) (now - s_lastPollMs) >= 120) {
     s_lastPollMs = now;
@@ -1535,5 +1848,10 @@ void uiLoop() {
   }
 
   lv_timer_handler();
+  if (s_uiRebootAt != 0 && (int32_t) (millis() - s_uiRebootAt) >= 0) {
+    s_uiRebootAt = 0;
+    delay(80);
+    ESP.restart();
+  }
   delay(5);
 }

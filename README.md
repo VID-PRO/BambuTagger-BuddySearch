@@ -144,11 +144,17 @@ Die lokale LVGL-Oberfl&auml;che verwendet dasselbe Design wie **BambuTagger-Spoo
 
 | Reiter | Funktionen |
 | --- | --- |
-| **Suche** | Suchfeld, Regal-Filter-Pills mit Trefferzahl, Schrankraster des gew&auml;hlten Regals mit dessen eigenem Raster, LED-Streifen-Vorschau, Trefferliste |
-| **Status** | Bambuddy-Status, Bestand, aktive Suche, Laufzeit, LED-Konfiguration sowie alle aktiven Regale mit GPIO und Raster |
-| **Netzwerk** | WLAN/Modus, IP, Signal, Hostname/mDNS, Hotspot-Daten und Web-UI-Adresse |
+| **LED** | Helligkeit (Slider), Markierungsfarbe (8 Presets), Schalter **LED in Spulenfarbe**, Puls-Schalter, Übersicht aller aktiven LED-Streifen mit GPIO/Raster/LED-Anzahl |
+| **Netzwerk** | WLAN-Einrichtung direkt am Display (SSID, Passwort, Hostname per Tastatur-Modal), WLAN-Scan mit antippbarer Netzliste, Speichern & Neustart; aktuelle Verbindung, IP, Signal, Web-UI, Hotspot |
+| **Suche** | Suchfeld mit Lupen-Fragezeichen-Icon, Regal-Filter-Pills mit Trefferzahl, Schrankraster des gewählten Regals mit dessen eigenem Raster, LED-Streifen-Vorschau, Trefferliste |
 
-**Such-Tastatur:** Ein Tipp auf das Suchfeld &ouml;ffnet das SpoolBuddy-Bottom-Sheet: halbtransparenter Hintergrund, Eingabefeld und eine eigene Tastatur mit 5 Reihen (Ziffern, A&ndash;Z, Sonderzeichen, Shift, Clear, Space, Done) &ndash; feste H&ouml;he 238&nbsp;px, vollst&auml;ndig innerhalb des 480-px-Displays. Die Suche filtert live w&auml;hrend der Eingabe.
+Such-Tastatur und WLAN-Felder nutzen dasselbe SpoolBuddy-Bottom-Sheet: halbtransparenter Hintergrund, Eingabefeld und eine eigene Tastatur mit 5 Reihen (Ziffern, A&ndash;Z, Sonderzeichen, Shift, Clear, Space, Done) &ndash; feste H&ouml;he 238&nbsp;px, vollst&auml;ndig innerhalb des 480-px-Displays.
+
+**LED-Optionen auf dem Display:** Im Reiter **LED** lassen sich Helligkeit, Markierungsfarbe, Pulsieren und die Option **LED in Spulenfarbe** direkt per Touch &auml;ndern. Ist &bdquo;LED in Spulenfarbe&ldquo; aktiv, leuchtet jede gefundene Spule in ihrer eigenen Filamentfarbe (`colorHex` aus Bambuddy) statt in der globalen Markierungsfarbe &ndash; auch die LED-Vorschau und das Schrankraster zeigen dann die Spulenfarbe. &Auml;nderungen werden sofort gespeichert.
+
+**WLAN auf dem Display:** Im Reiter **Netzwerk** k&ouml;nnen WLAN-Name, Passwort und Hostname direkt am Touchscreen eingegeben werden. &bdquo;WLAN suchen&ldquo; startet einen asynchronen Scan und zeigt die gefundenen Netze mit Signalst&auml;rke in einer antippbaren Liste. Ein leeres Passwortfeld beh&auml;lt das bisher gespeicherte Passwort. &bdquo;Speichern&ldquo; &uuml;bernimmt die Einstellungen und startet das Ger&auml;t neu.
+
+**Header-Status:** Oben rechts zeigen drei Indikatoren WLAN (Symbol), Bambuddy (Symbol) und **LED** (Text; gr&uuml;n = LED-Streifen aktiv, grau = aus).
 
 **Automatische Regalauswahl:** Sobald eine Suche Treffer liefert (oder der Bestand neu geladen wird), zeigt das Display automatisch das Regal mit den **meisten Treffern** an. Ein manueller Tipp auf ein anderes Regal bleibt bis zur n&auml;chsten Suche bzw. zum n&auml;chsten Bestands-Refresh erhalten.
 
@@ -182,7 +188,9 @@ Gesucht werden kann nach beliebigen Begriffen &ndash; alle Suchbegriffe m&uuml;s
 
 `Row N` und `Col M` werden als echte Positionsfilter gegen das Raster des jeweiligen Regals ausgewertet (nicht als lose Zahlen im Text), damit z.&nbsp;B. `Row 1` nicht versehentlich &uuml;ber die `1` in `Billy-01` alle Spulen trifft.
 
-Gefundene Spulen werden am LED-Streifen ihres Regals (`pixelsPerSpool` Pixel je Spule) in der Markierungsfarbe pulsierend hervorgehoben. In der Web-UI und auf dem Display wird die passende Zelle im Schrankraster markiert; das Display springt automatisch auf das Regal mit den meisten Treffern. Die Suche bleibt aktiv, bis eine neue Suche gestartet oder geleert wird. Der Bestand wird automatisch alle 30 Sekunden von Bambuddy aktualisiert (zudem manuell &uuml;ber &bdquo;Bestand aktualisieren&ldquo;).
+Gefundene Spulen werden am LED-Streifen ihres Regals (`pixelsPerSpool` Pixel je Spule) in der Markierungsfarbe (oder bei aktiver Option &bdquo;LED in Spulenfarbe&ldquo; in ihrer eigenen Filamentfarbe) pulsierend hervorgehoben. In der Web-UI und auf dem Display wird die passende Zelle im Schrankraster markiert; das Display springt automatisch auf das Regal mit den meisten Treffern. Die Suche bleibt aktiv, bis eine neue Suche gestartet oder geleert wird.
+
+Der Spulenbestand wird **beim Start einmalig** von Bambuddy geladen. Danach wird er nur noch auf Befehl aktualisiert &ndash; &uuml;ber &bdquo;Bestand aktualisieren&ldquo; (Web-UI bzw. Display) oder automatisch nach dem Speichern ge&auml;nderter Regal-/Bambuddy-Einstellungen. Es gibt keinen periodischen 30-Sekunden-Abruf mehr.
 
 ## GitHub-OTA & Firmware-Releases
 
@@ -206,7 +214,7 @@ Die Firmware kann direkt aus einem GitHub-Release aktualisiert werden:
 | Seite | Funktionen |
 | --- | --- |
 | **Spulensuche** | Suchfeld, Regal-Tabs mit Trefferzahl, Schrankraster mit regalindividuellem Raster, LED-Streifen-Vorschau, Trefferliste mit Position; zeigt automatisch das Regal mit den meisten Treffern |
-| **Einstellungen** | Bambuddy-URL/API-Key; bis zu 4 Regale mit Name, Aktivierung, **Reihen, Spalten, Pixel/Spule, GPIO** einzeln; LED-Helligkeit/Farbe/Puls; WLAN-Scan, Hostname, Hotspot |
+| **Einstellungen** | Bambuddy-URL/API-Key; bis zu 4 Regale mit Name, Aktivierung, **Reihen, Spalten, Pixel/Spule, GPIO** einzeln; LED-Helligkeit/Farbe/Puls/**LED in Spulenfarbe**; WLAN-Scan, Hostname, Hotspot |
 | **Firmware** | GitHub-Release-Pr&uuml;fung und Ein-Klick-OTA, lokaler Firmware-Upload, Ger&auml;teinfo, Systemprotokoll, Neustart, Werkseinstellungen |
 
 Demo-Modus: `http://<adresse>/?demo=1` oder automatisch, wenn kein Ger&auml;t erreichbar ist.
@@ -223,7 +231,7 @@ Demo-Modus: `http://<adresse>/?demo=1` oder automatisch, wenn kein Ger&auml;t er
 | POST | `/api/search/clear` | Suche beenden / LEDs aus |
 | POST | `/api/inventory/refresh` | Bestand sofort von Bambuddy laden |
 | PUT | `/api/config/bambuddy` | Bambuddy-URL und API-Key |
-| PUT | `/api/config/led` | Helligkeit (0&ndash;100), Farbe (`#RRGGBB`), Puls, `shelves:[{name,pin,enabled,rows,cols,pixelsPerSpool}]` |
+| PUT | `/api/config/led` | Helligkeit (0&ndash;100), Farbe (`#RRGGBB`), Puls, `spoolColor` (LED in Spulenfarbe), `shelves:[{name,pin,enabled,rows,cols,pixelsPerSpool}]` |
 | PUT | `/api/config/wifi` | WLAN-Zugang, Hostname, Hotspot-Einstellungen (Neustart) |
 | POST | `/api/wifi/scan` | WLAN-Scan |
 | POST | `/api/ota` | Firmware-Upload (multipart Feld `firmware`, OTA-Image) |
@@ -263,6 +271,7 @@ src/
   ui/
     BuddyUi.*         LVGL-9-Touch-Oberflaeche im SpoolBuddy-Design
     logo_small.*      eingebettetes BambuTagger-Logo (Header)
+    icon_search_help.* Lupe-mit-Fragezeichen-Icon (Suche)
   lvgl_custom_malloc.c  LVGL-Speicher aus PSRAM
 include/
   lv_conf.h           LVGL-9.5-Konfiguration (PSRAM-Allocator, Fonts)
