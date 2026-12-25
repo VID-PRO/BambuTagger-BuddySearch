@@ -677,23 +677,35 @@ void buildKeyboard(lv_obj_t *parent) {
 }
 
 // ---- Header / status strip -------------------------------------------------
+// Only touch LVGL widgets when the displayed value really changes. Calling
+// lv_label_set_text()/style setters with identical values still invalidates
+// widgets, causing constant RGB-panel redraws and visible flicker under load.
 void updateChrome(const InventorySnapshot &snap) {
   bool sta = WiFi.status() == WL_CONNECTED;
   bool apMode = (WiFi.getMode() & WIFI_AP) && WiFi.softAPIP() != IPAddress(0, 0, 0, 0);
 
-  // Header status icons (SpoolBuddy style: green when ok, grey otherwise)
-  if (s_hdrIcons[0]) {
-    lv_obj_set_style_text_color(s_hdrIcons[0], col(sta ? C_ACCENT : (apMode ? C_AMBER : C_DIM)), 0);
+  static bool valid = false;
+  static uint32_t lastWifiCol = 0;
+  static uint32_t lastApiCol = 0;
+  static uint32_t lastDotCol = 0;
+  static uint32_t lastTextCol = 0;
+  static char lastMsg[192] = "";
+
+  uint32_t wifiCol = sta ? C_ACCENT : (apMode ? C_AMBER : C_DIM);
+  uint32_t apiCol = C_DIM;
+  if (sta) {
+    if (!snap.configured) apiCol = C_DIM;
+    else if (snap.loading) apiCol = C_AMBER;
+    else if (!snap.error.empty()) apiCol = C_RED;
+    else if (snap.loaded) apiCol = C_ACCENT;
   }
-  if (s_hdrIcons[1]) {
-    uint32_t apiCol = C_DIM;
-    if (sta) {
-      if (!snap.configured) apiCol = C_DIM;
-      else if (snap.loading) apiCol = C_AMBER;
-      else if (!snap.error.empty()) apiCol = C_RED;
-      else if (snap.loaded) apiCol = C_ACCENT;
-    }
-    lv_obj_set_style_text_color(s_hdrIcons[1], col(apiCol), 0);
+  if (!valid || wifiCol != lastWifiCol) {
+    if (s_hdrIcons[0]) lv_obj_set_style_text_color(s_hdrIcons[0], col(wifiCol), 0);
+    lastWifiCol = wifiCol;
+  }
+  if (!valid || apiCol != lastApiCol) {
+    if (s_hdrIcons[1]) lv_obj_set_style_text_color(s_hdrIcons[1], col(apiCol), 0);
+    lastApiCol = apiCol;
   }
 
   // Status strip (green LED + status text, mirrors SpoolBuddy)
@@ -731,11 +743,19 @@ void updateChrome(const InventorySnapshot &snap) {
     sc = C_DIM;
     strlcpy(msg, "Bereit", sizeof(msg));
   }
-  if (s_statusDot) lv_obj_set_style_bg_color(s_statusDot, col(sc), 0);
-  if (s_statusLbl) {
-    lv_obj_set_style_text_color(s_statusLbl, col(sc), 0);
-    lv_label_set_text(s_statusLbl, msg);
+  if (!valid || sc != lastDotCol) {
+    if (s_statusDot) lv_obj_set_style_bg_color(s_statusDot, col(sc), 0);
+    lastDotCol = sc;
   }
+  if (!valid || sc != lastTextCol || strcmp(lastMsg, msg) != 0) {
+    if (s_statusLbl) {
+      if (strcmp(lastMsg, msg) != 0) lv_label_set_text(s_statusLbl, msg);
+      if (sc != lastTextCol) lv_obj_set_style_text_color(s_statusLbl, col(sc), 0);
+    }
+    strlcpy(lastMsg, msg, sizeof(lastMsg));
+    lastTextCol = sc;
+  }
+  valid = true;
 }
 
 // ---- Search page -----------------------------------------------------------
