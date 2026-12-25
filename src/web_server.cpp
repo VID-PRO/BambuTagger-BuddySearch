@@ -410,12 +410,25 @@ void handleLogs() {
 }
 
 void handleSearch() {
-  DynamicJsonDocument body(1024);
+  DynamicJsonDocument body(4096);
   String err;
   if (!readJsonBody(body, err)) return sendError(400, err.c_str());
   if (!body.is<JsonObject>()) return sendError(400, "Ungültiger Request");
   String q = body["query"] | "";
-  inventorySetSearch(q.c_str());
+  if (body.containsKey("ids") && body["ids"].is<JsonArray>()) {
+    std::vector<int> ids;
+    JsonArray arr = body["ids"].as<JsonArray>();
+    if (arr.size() <= 512) ids.reserve(arr.size());
+    for (JsonVariant v : arr) {
+      if (!v.is<int>()) continue;
+      int id = v.as<int>();
+      if (id > 0 && ids.size() <= 512) ids.push_back(id);
+    }
+    if (ids.empty() && q.length() == 0) inventoryClearSearch();
+    else inventorySetMatchedIds(ids, q.c_str());
+  } else {
+    inventorySetSearch(q.c_str());
+  }
   fillStatusResponse();
 }
 

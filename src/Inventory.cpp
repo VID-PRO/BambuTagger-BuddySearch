@@ -374,6 +374,39 @@ void inventorySetSearch(const std::string &query) {
   LOG_I("Suche '%s': %u Treffer", s_query.c_str(), (unsigned) s_matched.size());
 }
 
+void inventorySetMatchedIds(const std::vector<int> &ids, const std::string &label) {
+  if (!s_mutex) inventoryBegin();
+  if (!s_mutex) return;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  s_query = trim(label);
+  s_matched.clear();
+  for (int id : ids) {
+    if (id <= 0) continue;
+    bool exists = false;
+    for (const auto &sp : s_spools) {
+      if (sp.id == id) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists) continue;
+    bool dup = false;
+    for (int mid : s_matched) {
+      if (mid == id) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) s_matched.push_back(id);
+  }
+  if (s_query.empty() && !s_matched.empty()) s_query = "SpoolBuddy";
+  s_search_generation++;
+  uint32_t matchedCount = (uint32_t) s_matched.size();
+  xSemaphoreGive(s_mutex);
+  LOG_I("SpoolBuddy-Suche '%s': %u von %u IDs markiert", s_query.c_str(), (unsigned) matchedCount,
+        (unsigned) ids.size());
+}
+
 void inventoryClearSearch() {
   if (!s_mutex) inventoryBegin();
   if (!s_mutex) return;

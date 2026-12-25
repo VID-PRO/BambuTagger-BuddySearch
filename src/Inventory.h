@@ -40,6 +40,9 @@ void inventoryRequestRefresh();
 void inventoryReapplyLayout();
 bool inventoryConsumeRefreshRequest();
 void inventorySetSearch(const std::string &query);
+// Explicit result list pushed by SpoolBuddy inventory search: marks exactly
+// these spool IDs on the shelves and shows `label` as the active search.
+void inventorySetMatchedIds(const std::vector<int> &ids, const std::string &label);
 void inventoryClearSearch();
 InventorySnapshot inventorySnapshot();
 int inventoryLedCount();
