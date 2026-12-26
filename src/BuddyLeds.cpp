@@ -10,6 +10,7 @@
 #include "Inventory.h"
 #include "Settings.h"
 #include "logbuf.h"
+#include "web_server.h"
 
 namespace {
 
@@ -20,6 +21,75 @@ struct ShelfStrip {
 };
 
 ShelfStrip s_shelfStrips[BUDDYSEARCH_MAX_SHELVES];
+
+// Optional onboard WS2812B status indicator (used by the ESP32-S3-N16R8
+// headless build; GPIO48 is the onboard RGB LED on an ESP32-S3-DevKitC-1).
+#if defined(BUDDYSEARCH_STATUS_LED_PIN) && (BUDDYSEARCH_STATUS_LED_PIN >= 0)
+#ifndef BUDDYSEARCH_STATUS_LED_BRIGHTNESS
+#define BUDDYSEARCH_STATUS_LED_BRIGHTNESS 20
+#endif
+
+Adafruit_NeoPixel s_statusLed(1, BUDDYSEARCH_STATUS_LED_PIN, NEO_GRB + NEO_KHZ800);
+bool s_statusLedBegun = false;
+uint32_t s_statusLedLastPacked = 0xFFFFFFFFUL;
+uint32_t s_statusLedLastMs = 0;
+
+void statusLedShow(uint8_t r, uint8_t g, uint8_t b) {
+  uint32_t packed = ((uint32_t) r << 16) | ((uint32_t) g << 8) | b;
+  if (packed == s_statusLedLastPacked) return;
+  s_statusLedLastPacked = packed;
+  const uint8_t pct = BUDDYSEARCH_STATUS_LED_BRIGHTNESS;
+  uint8_t sr = (uint8_t) ((uint16_t) r * pct / 100);
+  uint8_t sg = (uint8_t) ((uint16_t) g * pct / 100);
+  uint8_t sb = (uint8_t) ((uint16_t) b * pct / 100);
+  s_statusLed.setPixelColor(0, s_statusLed.Color(sr, sg, sb));
+  s_statusLed.show();
+}
+
+// Status colors mirror the Gateway conventions:
+//   white fast blink  OTA update running
+//   blue breathing    hotspot / setup mode (no home WiFi configured)
+//   amber slow blink  home WiFi configured, connecting
+//   cyan solid        WiFi up, Bambuddy not configured (or inventory pending)
+//   blue fast blink   inventory loading from Bambuddy
+//   violet slow blink Bambuddy unreachable / inventory error
+//   green solid       everything ready
+void statusLedLoop(const InventorySnapshot &snap) {
+  if (!s_statusLedBegun) return;
+  uint32_t now = millis();
+  if ((uint32_t) (now - s_statusLedLastMs) < 20) return;
+  s_statusLedLastMs = now;
+
+  bool sta = WiFi.status() == WL_CONNECTED;
+  bool configured = settings.wifi_ssid[0] != '\0';
+  if (webOtaActive()) {
+    bool on = ((now / 150UL) % 2UL) == 0;
+    statusLedShow(on ? 255 : 0, on ? 255 : 0, on ? 255 : 0);
+  } else if (!configured) {
+    uint32_t cycle = now % 3000UL;
+    uint32_t tri = cycle < 1500UL ? cycle : 3000UL - cycle;
+    uint8_t lvl = (uint8_t) (60UL + (195UL * tri) / 1500UL);
+    statusLedShow(0, (uint8_t) ((uint32_t) lvl * 110 / 255), lvl);
+  } else if (!sta) {
+    bool on = ((now / 500UL) % 2UL) == 0;
+    statusLedShow(on ? 255 : 0, on ? 150 : 0, 0);
+  } else if (!inventoryConfigured()) {
+    statusLedShow(0, 210, 210);
+  } else if (snap.loading) {
+    bool on = ((now / 120UL) % 2UL) == 0;
+    statusLedShow(0, on ? 110 : 0, on ? 255 : 0);
+  } else if (!snap.error.empty()) {
+    bool on = ((now / 500UL) % 2UL) == 0;
+    statusLedShow(on ? 170 : 0, on ? 60 : 0, on ? 255 : 0);
+  } else if (!snap.loaded) {
+    statusLedShow(0, 210, 210);
+  } else {
+    statusLedShow(0, 230, 70);
+  }
+}
+#else
+inline void statusLedLoop(const InventorySnapshot &) {}
+#endif
 
 void ensureShelfStrips() {
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
@@ -66,6 +136,14 @@ void setPulseColor(Adafruit_NeoPixel *strip, int index, uint32_t rgb, float puls
 }  // namespace
 
 void buddyLedsBegin() {
+#if defined(BUDDYSEARCH_STATUS_LED_PIN) && (BUDDYSEARCH_STATUS_LED_PIN >= 0)
+  s_statusLed.begin();
+  s_statusLed.clear();
+  s_statusLed.show();
+  s_statusLedLastPacked = 0x000000UL;
+  s_statusLedBegun = true;
+  statusLedShow(255, 120, 0);  // orange during boot/startup
+#endif
   ensureShelfStrips();
 }
 
@@ -75,6 +153,7 @@ void buddyLedsTask(void *param) {
     ensureShelfStrips();
 
     InventorySnapshot snap = inventorySnapshot();
+    statusLedLoop(snap);
     const uint32_t highlight = buddyParseHexColor(settings.highlight_color, 0x00E676);
 
     float pulse = 1.0f;

@@ -4,13 +4,22 @@
 #include <stdint.h>
 #include <string.h>
 
-#define BUDDYSEARCH_DEFAULT_LED_PIN 17
 #define BUDDYSEARCH_DEFAULT_ROWS 4
 #define BUDDYSEARCH_DEFAULT_COLS 5
 #define BUDDYSEARCH_DEFAULT_PIXELS 2
 #define BUDDYSEARCH_MAX_SHELVES 4
 #define BUDDYSEARCH_MAX_LEDS 300
 
+#ifdef BUDDYSEARCH_HEADLESS
+// ESP32-S3 N16R8 headless module: four LED strips on the free header GPIOs
+// 10, 11, 12, 13 (GPIO48 is the onboard status WS2812B, not a shelf strip).
+#define BUDDYSEARCH_DEFAULT_LED_PIN 10
+#define BUDDYSEARCH_SHELF_PIN_DFLT_0 10
+#define BUDDYSEARCH_SHELF_PIN_DFLT_1 11
+#define BUDDYSEARCH_SHELF_PIN_DFLT_2 12
+#define BUDDYSEARCH_SHELF_PIN_DFLT_3 13
+#else
+#define BUDDYSEARCH_DEFAULT_LED_PIN 17
 // Sunton ESP32-8048S043: display/touch/PSRAM/USB occupy almost every GPIO.
 // These pins stay usable for WS2812B strips (GPIO 10-13 share the microSD slot,
 // which BuddySearch does not use; GPIO 17/18 are on headers P3/P4).
@@ -18,6 +27,7 @@
 #define BUDDYSEARCH_SHELF_PIN_DFLT_1 18
 #define BUDDYSEARCH_SHELF_PIN_DFLT_2 11
 #define BUDDYSEARCH_SHELF_PIN_DFLT_3 12
+#endif
 
 struct ShelfConfig {
   char name[32];
@@ -43,6 +53,7 @@ struct ShelfConfig {
 // Helpers implemented in Settings.cpp.
 bool buddyPinAllowedForLed(int pin);
 int buddyDefaultShelfPin(int index);
+const int *buddyAllowedLedPins(size_t &count);
 
 struct BuddySettings {
   // Network

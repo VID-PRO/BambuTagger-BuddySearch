@@ -253,6 +253,10 @@ void fillLedJson(JsonObject l) {
   l["highlightColor"] = settings.highlight_color;
   l["pulse"] = settings.pulse;
   l["spoolColor"] = settings.spool_color;
+  JsonArray allowed = l.createNestedArray("allowedPins");
+  size_t allowedCount = 0;
+  const int *allowedPins = buddyAllowedLedPins(allowedCount);
+  for (size_t i = 0; i < allowedCount; i++) allowed.add(allowedPins[i]);
   JsonArray shelves = l.createNestedArray("shelves");
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
     const ShelfConfig &sh = settings.shelves[i];
@@ -1141,6 +1145,8 @@ void setupRoutes() {
 }
 
 }  // namespace
+
+bool webOtaActive() { return s_otaUp.active; }
 
 void setupWebServer() {
   setupRoutes();

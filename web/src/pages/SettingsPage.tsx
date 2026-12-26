@@ -6,7 +6,7 @@ import { authLabel } from '../lib/format';
 import { useBuddy } from '../lib/store';
 import type { ShelfConfig, WifiNetwork } from '../lib/types';
 
-const ALLOWED_LED_PINS = [10, 11, 12, 13, 17, 18];
+const DEFAULT_ALLOWED_LED_PINS = [10, 11, 12, 13, 17, 18];
 const MAX_LEDS_PER_SHELF = 300;
 
 function BambuddyCard() {
@@ -108,6 +108,7 @@ function draftSummary(sh: ShelfDraft): string {
 function LedCard() {
   const k = useBuddy();
   const led = k.config!.led;
+  const allowedLedPins = led.allowedPins && led.allowedPins.length ? led.allowedPins : DEFAULT_ALLOWED_LED_PINS;
   const [brightness, setBrightness] = useState(led.brightness);
   const [color, setColor] = useState(led.highlightColor);
   const [pulse, setPulse] = useState(led.pulse);
@@ -171,8 +172,8 @@ function LedCard() {
       const rows = Number(s.rows);
       const cols = Number(s.cols);
       const pps = Number(s.pps);
-      if (!Number.isInteger(pin) || !ALLOWED_LED_PINS.includes(pin)) {
-        k.toast(`Regal ${i + 1}: GPIO muss einer der freien Pins ${ALLOWED_LED_PINS.join(', ')} sein.`, 'error');
+      if (!Number.isInteger(pin) || !allowedLedPins.includes(pin)) {
+        k.toast(`Regal ${i + 1}: GPIO muss einer der freien Pins ${allowedLedPins.join(', ')} sein.`, 'error');
         return;
       }
       if (!Number.isInteger(rows) || rows < 1 || rows > 12) {
@@ -300,9 +301,10 @@ function LedCard() {
         <p className="field-hint">
           Regalname = Präfix aus Bambuddy (z. B. „Billy-01“ aus „Billy-01 Row 4 Col 1“). Jedes aktive Regal hat einen
           eigenen WS2812B-Streifen, ein eigenes Daten-GPIO und ein eigenes Raster (Reihen × Spalten × Pixel pro Spule,
-          maximal {MAX_LEDS_PER_SHELF} LEDs). Freie GPIOs am Sunton ESP32-8048S043:{' '}
-          <strong>{ALLOWED_LED_PINS.join(', ')}</strong> (10–13 teilen sich den microSD-Slot, der hier nicht genutzt
-          wird).
+          maximal {MAX_LEDS_PER_SHELF} LEDs). Erlaubte LED-GPIOs dieses Geräts:{' '}
+          <strong>{allowedLedPins.join(', ')}</strong>{' '}
+          (Display-Build: 10–13 teilen sich den microSD-Slot, der hier nicht genutzt wird; Headless-Build: zusätzlich
+          GPIO 14 frei).
         </p>
       </div>
       <div className="buddy-shelf-list">

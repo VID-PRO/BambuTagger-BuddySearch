@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Spulensuche mit WS2812B-LED-Markierung f&uuml;r den Spulenschrank</strong><br>
-  Sunton ESP32-8048S043 &middot; 4,3&quot; Touch-Display im SpoolBuddy-Design &middot; bis zu 4 Regale mit eigenem Raster &middot; React-Web-UI &middot; Bambuddy &middot; GitHub-OTA
+  Sunton ESP32-8048S043 mit Touch-Display im SpoolBuddy-Design &middot; Headless-Variante f&uuml;r ESP32-S3 N16R8 &middot; bis zu 4 Regale mit eigenem Raster &middot; React-Web-UI &middot; Bambuddy &middot; GitHub-OTA
 </p>
 
 ---
@@ -52,11 +52,15 @@ Billy-01 Row 4 Col 1
 
 | Bauteil | Empfehlung |
 | --- | --- |
-| Board | **Sunton ESP32-8048S043** (ESP32-S3, 16 MB Flash, 8 MB OPI-PSRAM, 4,3&quot; 800&times;480 RGB-Display, GT911-Touch) |
+| Board (Touch-Variante) | **Sunton ESP32-8048S043** (ESP32-S3, 16 MB Flash, 8 MB OPI-PSRAM, 4,3&quot; 800&times;480 RGB-Display, GT911-Touch) |
+| Board (Headless-Variante) | **ESP32-S3 N16R8** (nacktes Modul/Dev-Board wie beim Gateway: 16 MB Flash, 8 MB OPI-PSRAM, **kein Display/Touch**, Bedienung nur &uuml;ber Web-UI) |
 | LED-Streifen | WS2812B, 5 V, **pro Regal individuell**: Standard 4 &times; 5 &times; 2 = **40 LEDs** |
 | Regale | bis zu **4 Regale**, jedes mit eigenem LED-Streifen, eigenem Daten-GPIO und **eigenem Raster** (Reihen, Spalten, Pixel pro Spule) |
-| Statusanzeige | ausschlie&szlig;lich auf dem Display (SpoolBuddy-Header + Statusleiste); keine externe Status-LED |
+| Statusanzeige | Touch-Variante: Display (SpoolBuddy-Header + Statusleiste); Headless: Onboard-WS2812B (GPIO 48) + Web-UI; keine externe Status-LED |
 | Stromversorgung | 5-V-Netzteil passend zur LED-Anzahl (bis zu 60 mA pro LED bei voller Wei&szlig;last) |
+
+> [!NOTE]
+> Es gibt zwei Firmware-Varianten mit identischer Web-UI, REST-API, LED-/Regalsteuerung, Inventar-Suche und GitHub-OTA: die **Touch-Variante** f&uuml;r den Sunton ESP32-8048S043 (`esp32-8048s043`) und die **Headless-Variante** f&uuml;r ein ESP32-S3-N16R8-Modul (`esp32-s3-headless`). Details zur Headless-Variante stehen [unten](#headless-variante-esp32-s3-n16r8).
 
 ### Freie GPIOs am Sunton ESP32-8048S043
 
@@ -133,7 +137,55 @@ Beispiele mit Standardraster (4&times;5, 2 Pixel/Spule):
 
 Bei abweichendem Regal-Raster (z.&nbsp;B. Regal 2 mit 3 Reihen &times; 4 Spalten &times; 3 Pixel) werden die Indizes entsprechend mit `rows_2`, `cols_2` und `pixelsPerSpool_2` berechnet.
 
+## Headless-Variante (ESP32-S3 N16R8)
+
+F&uuml;r den Betrieb ohne Display/Touch gibt es die Build-Umgebung
+`esp32-s3-headless`:
+
+- **Hardware:** nacktes ESP32-S3-**N16R8**-Modul (16 MB QIO-Flash, 8 MB
+  OPI-/Octal-PSRAM), z.&nbsp;B. ein ESP32-S3-DevKit bzw. Modul wie beim
+  Gateway. Es werden **kein Display, kein Touch-Controller und kein
+  LovyanGFX/LVGL** ben&ouml;tigt; der komplette UI-/Display-Code wird nicht
+  einkompiliert (kleinere Firmware, ~1,2 MB App statt ~1,7 MB).
+- **Funktionen:** identische Web-UI, REST-API, WLAN-Hotspot-Fallback, bis zu
+  4 Regale mit eigenem LED-Streifen/Raster, LED-Optionen, Inventar-Suche,
+  SpoolBuddy-Weiterleitung und GitHub-OTA wie die Display-Variante.
+  Konfiguration und Bedienung laufen ausschlie&szlig;lich &uuml;ber die
+  Web-UI (`http://<hostname>.local` bzw. `http://192.168.4.1` im Hotspot-Modus).
+- **LED-GPIOs:** erlaubt sind **10, 11, 12, 13, 14, 17, 18**; die
+  Standardregale nutzen **10, 11, 12, 13** (Regal 1 = 10, Regal 2 = 11,
+  Regal 3 = 12, Regal 4 = 13). Beim nackten Modul sind diese Pins frei;
+  gemeinsame Masse, 5-V-LED-Versorgung und Pegelwandler gelten genauso wie
+  oben beschrieben. Die Web-UI zeigt die erlaubten GPIOs passend zur
+  Firmware-Variante an.
+- **Onboard-Status-LED:** Die Headless-Firmware nutzt die onboard WS2812B des
+  ESP32-S3-DevKitC-1 auf **GPIO 48** als Statusanzeige (Build-Flags
+  `BUDDYSEARCH_STATUS_LED_PIN=48`, `BUDDYSEARCH_STATUS_LED_BRIGHTNESS=20` in
+  `platformio.ini`; f&uuml;r andere Boards Pin anpassen oder Define entfernen).
+  Farben:
+  - **Orange** solid: Boot/Start
+  - **Wei&szlig;** schnell blinkend: OTA-Update l&auml;uft
+  - **Blau** atmend: Hotspot-/Setup-Modus (noch kein Heim-WLAN konfiguriert)
+  - **Amber** langsam blinkend: Heim-WLAN konfiguriert, Verbindung wird aufgebaut
+  - **Cyan** solid: WLAN verbunden, Bambuddy noch nicht konfiguriert (oder Inventar noch nicht geladen)
+  - **Blau** schnell blinkend: Inventar wird von Bambuddy geladen
+  - **Violett** langsam blinkend: Bambuddy nicht erreichbar / Inventarfehler
+  - **Gr&uuml;n** solid: alles verbunden und Bestand geladen
+- **Flashen:** `pio run -e esp32-s3-headless -t upload --upload-port COMx`
+  oder das Factory-Image `BambuTagger-BuddySearch-headless.bin` per esptool ab
+  Offset `0x0`. F&uuml;r OTA/Web-Upload hei&szlig;t das App-Image
+  `BambuTagger-BuddySearch-headless-ota.bin`.
+- **OTA:** Die Headless-Firmware w&auml;hlt beim GitHub-OTA automatisch nur das
+  Headless-OTA-Image aus (nie die Display-Firmware). Ein Display-OTA-Overlay
+  gibt es mangels Display nicht; Update-Status und Fortschritt stehen in der
+  Web-UI.
+
 ## Touch-Display (800&times;480) im SpoolBuddy-Design
+
+> [!NOTE]
+> Dieser Abschnitt gilt nur f&uuml;r die Display-Variante (`esp32-8048s043`).
+> Die Headless-Variante hat kein Display/Touch und wird komplett &uuml;ber die
+> Web-UI bedient.
 
 Die lokale LVGL-Oberfl&auml;che verwendet dasselbe Design wie **BambuTagger-SpoolBuddy**:
 
@@ -162,7 +214,7 @@ Display- und Touch-Treiber (LovyanGFX, GT911, LVGL 9.5) sowie die Touch-Kalibrie
 
 ## Erste Einrichtung
 
-1. Firmware flashen (`pio run -e esp32-8048s043 -t upload --upload-port COMx`) oder Factory-Image per esptool/WebFlasher ab Offset `0x0` schreiben.
+1. Firmware flashen – Touch-Variante (`pio run -e esp32-8048s043 -t upload --upload-port COMx`) oder Headless-Variante (`pio run -e esp32-s3-headless -t upload --upload-port COMx`) – bzw. das passende Factory-Image (`BambuTagger-BuddySearch.bin` oder `BambuTagger-BuddySearch-headless.bin`) per esptool/WebFlasher ab Offset `0x0` schreiben.
 2. Nach dem ersten Start (oder Werksreset) &ouml;ffnet das Ger&auml;t den Hotspot:
    - **WLAN:** `BambuTagger-BuddySearch`
    - **Passwort:** `987654321`
@@ -190,6 +242,9 @@ Gesucht werden kann nach beliebigen Begriffen &ndash; alle Suchbegriffe m&uuml;s
 
 Gefundene Spulen werden am LED-Streifen ihres Regals (`pixelsPerSpool` Pixel je Spule) in der Markierungsfarbe (oder bei aktiver Option &bdquo;LED in Spulenfarbe&ldquo; in ihrer eigenen Filamentfarbe) pulsierend hervorgehoben. In der Web-UI und auf dem Display wird die passende Zelle im Schrankraster markiert; das Display springt automatisch auf das Regal mit den meisten Treffern. Die Suche bleibt aktiv, bis eine neue Suche gestartet oder geleert wird.
 
+> [!TIP]
+> **SpoolBuddy-Integration:** Eine Suche in der Inventar-Seite von BambuTagger-SpoolBuddy (Web-UI oder Touch-Inventory) leitet die gefundenen Spulen-IDs automatisch an BuddySearch weiter. BuddySearch markiert dann genau diese Spulen am LED-Streifen und auf dem Display; die leere Suche hebt die Markierung wieder auf. Die BuddySearch-Adresse wird in SpoolBuddy unter **System &rarr; BuddySearch** eingetragen (Standard `http://bambutagger-buddysearch.local`). Die BuddySearch-API akzeptiert daf&uuml;r neben `query` optional auch explizite `ids` (siehe REST-API).
+
 Der Spulenbestand wird **beim Start einmalig** von Bambuddy geladen. Danach wird er nur noch auf Befehl aktualisiert &ndash; &uuml;ber &bdquo;Bestand aktualisieren&ldquo; (Web-UI bzw. Display) oder automatisch nach dem Speichern ge&auml;nderter Regal-/Bambuddy-Einstellungen. Es gibt keinen periodischen 30-Sekunden-Abruf mehr.
 
 ## GitHub-OTA & Firmware-Releases
@@ -201,12 +256,14 @@ Die Firmware kann direkt aus einem GitHub-Release aktualisiert werden:
 
 | Datei | Verwendung |
 | --- | --- |
-| `BambuTagger-BuddySearch-ota.bin` | **OTA-Image** (nur App-Partition) &ndash; f&uuml;r GitHub-OTA und Web-Upload |
-| `firmware.bin` | gleiches OTA-Image (Kompatibilit&auml;tsname) |
-| `BambuTagger-BuddySearch.bin` | **Factory-Image** (Bootloader + Partitionstabelle + `boot_app0` + App, Flash-Offset `0x0`) f&uuml;r USB-Erstinstallation |
+| `BambuTagger-BuddySearch-ota.bin` | **OTA-Image f&uuml;r die Touch-Display-Variante** (nur App-Partition) &ndash; f&uuml;r GitHub-OTA und Web-Upload |
+| `firmware.bin` | gleiches OTA-Image der Display-Variante (Kompatibilit&auml;tsname) |
+| `BambuTagger-BuddySearch.bin` | **Factory-Image der Touch-Display-Variante** (Bootloader + Partitionstabelle + `boot_app0` + App, Flash-Offset `0x0`) f&uuml;r USB-Erstinstallation |
+| `BambuTagger-BuddySearch-headless-ota.bin` | **OTA-Image f&uuml;r die Headless-Variante** (ESP32-S3 N16R8, nur App-Partition) |
+| `BambuTagger-BuddySearch-headless.bin` | **Factory-Image der Headless-Variante** (Bootloader + Partitionstabelle + `boot_app0` + App, Flash-Offset `0x0`) f&uuml;r USB-Erstinstallation |
 
-3. **Update am Ger&auml;t:** Web-UI -> **Firmware** -> **Erneut pr&uuml;fen** -> **Version ... installieren**. Das Ger&auml;t l&auml;dt das OTA-Image vom neuesten GitHub-Release (`VID-PRO/BambuTagger-BuddySearch`), schreibt es in die freie OTA-Partition und startet neu. Auf dem Display erscheint ein Fortschritts-Overlay mit Meldung und Balken.
-4. **Alternativ lokal:** Auf derselben Seite eine `.bin`-Datei (bevorzugt `BambuTagger-BuddySearch-ota.bin` oder `firmware.bin`) per Drag &amp; Drop hochladen. Auch dabei wird der Fortschritt auf dem Display angezeigt.
+3. **Update am Ger&auml;t:** Web-UI -> **Firmware** -> **Erneut pr&uuml;fen** -> **Version ... installieren**. Das Ger&auml;t l&auml;dt das OTA-Image vom neuesten GitHub-Release (`VID-PRO/BambuTagger-BuddySearch`), schreibt es in die freie OTA-Partition und startet neu. Die Display-Variante verwendet `BambuTagger-BuddySearch-ota.bin` (Fallback `firmware.bin`), die Headless-Variante ausschlie&szlig;lich `BambuTagger-BuddySearch-headless-ota.bin`. Auf dem Display erscheint ein Fortschritts-Overlay mit Meldung und Balken; die Headless-Variante zeigt den Fortschritt nur in der Web-UI.
+4. **Alternativ lokal:** Auf derselben Seite eine `.bin`-Datei (zur jeweiligen Variante passend, also `BambuTagger-BuddySearch-ota.bin` bzw. `BambuTagger-BuddySearch-headless-ota.bin`) per Drag &amp; Drop hochladen. Auf dem Display wird der Fortschritt angezeigt, sofern vorhanden.
 5. **Versionierung:** Der Release-Tag wird von `scripts/version.py` als Firmware-Version eingebaut (`v1.2.3` &rarr; `1.2.3`), sodass das Ger&auml;t seinen Versionsstand korrekt meldet und Updates erkennt. Einstellungen in LittleFS bleiben bei OTA-Updates erhalten.
 
 ## Web-UI-Funktionen
@@ -227,7 +284,7 @@ Demo-Modus: `http://<adresse>/?demo=1` oder automatisch, wenn kein Ger&auml;t er
 | GET | `/api/status` | Netzwerk, Spulenbestand, aktive Suche, LED-Konfiguration inkl. Regale/Raster/Anzahl, OTA-Status |
 | GET | `/api/config` | Konfiguration (API-Key nur als `apiKeySet`) |
 | GET | `/api/logs` | Systemprotokoll |
-| POST | `/api/search` | `{"query":"..."}` &ndash; Suche ausf&uuml;hren, Antwort = Status |
+| POST | `/api/search` | `{"query":"..."}` &ndash; Suche ausf&uuml;hren, Antwort = Status. Optional `{"query":"...","ids":[15,16]}` f&uuml;r explizite Spulen-IDs (SpoolBuddy-Weiterleitung) &ndash; markiert genau diese Spulen; `{"query":"","ids":[]}` leert die Suche |
 | POST | `/api/search/clear` | Suche beenden / LEDs aus |
 | POST | `/api/inventory/refresh` | Bestand sofort von Bambuddy laden |
 | PUT | `/api/config/bambuddy` | Bambuddy-URL und API-Key |
@@ -272,7 +329,7 @@ beim GitHub-OTA gezielt nur das Headless-OTA-Image aus.
 
 ```text
 src/
-  main.cpp            Setup, Loop, Display-Init, LED- und Inventar-Task
+  main.cpp            Setup, Loop, LED- und Inventar-Task (Display-Init nur im Touch-Build)
   Settings.*          Konfiguration in LittleFS (/settings.json), Raster pro Regal
   NetworkManager.*    WLAN, Hotspot-Fallback, mDNS, WLAN-Scan
   Inventory.*         Bambuddy-API, Lagerort-Parser, Suche, Platzpruefung je Regal
@@ -280,12 +337,15 @@ src/
   web_server.*        REST-API, lokales OTA, GitHub-OTA, Captive Portal, Assets
   web_assets.*        eingebettete Web-UI (generiert)
   config.h            Display-Konstanten (800x480, Backlight GPIO 2)
-  display/            LovyanGFX-RGB-Panel + GT911-Touch + Kalibrierung
+  display/            LovyanGFX-RGB-Panel + GT911-Touch + Kalibrierung;
+                      backlight.h (No-op-Helfer im Headless-Build)
   ui/
     BuddyUi.*         LVGL-9-Touch-Oberflaeche im SpoolBuddy-Design
+                      (im Headless-Build als Inline-No-ops ersetzt)
     logo_small.*      eingebettetes BambuTagger-Logo (Header)
     icon_search_help.* Lupe-mit-Fragezeichen-Icon (Suche)
-  lvgl_custom_malloc.c  LVGL-Speicher aus PSRAM
+  lvgl_custom_malloc.c  LVGL-Speicher aus PSRAM (nur Display-Build)
+platformio.ini        Envs esp32-8048s043 (Touch) und esp32-s3-headless (N16R8)
 include/
   lv_conf.h           LVGL-9.5-Konfiguration (PSRAM-Allocator, Fonts)
 web/                  React + Vite Web-Oberflaeche

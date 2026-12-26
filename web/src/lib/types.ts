@@ -72,6 +72,7 @@ export interface LedInfo {
   highlightColor: string;
   pulse: boolean;
   spoolColor: boolean;
+  allowedPins?: number[];
   shelves: ShelfConfig[];
 }
 

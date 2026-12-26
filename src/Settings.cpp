@@ -12,7 +12,12 @@ BuddySettings settings;
 namespace {
 
 bool s_fsReady = false;
+#ifdef BUDDYSEARCH_HEADLESS
+// GPIO14 is free on the bare N16R8 module (it is the LCD R4 pin on the Sunton).
+const int s_allowedPins[] = {10, 11, 12, 13, 14, 17, 18};
+#else
 const int s_allowedPins[] = {10, 11, 12, 13, 17, 18};
+#endif
 
 void copyField(char *dst, size_t dstLen, const char *value) {
   if (!dst || dstLen == 0) return;
@@ -273,6 +278,11 @@ bool buddyPinAllowedForLed(int pin) {
     if (pin == c) return true;
   }
   return false;
+}
+
+const int *buddyAllowedLedPins(size_t &count) {
+  count = sizeof(s_allowedPins) / sizeof(s_allowedPins[0]);
+  return s_allowedPins;
 }
 
 int buddyDefaultShelfPin(int index) {
