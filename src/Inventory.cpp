@@ -24,6 +24,8 @@ std::string s_error;
 uint32_t s_generation = 0;
 uint32_t s_updated_ms = 0;
 std::string s_query;
+bool s_explicit_search = false;
+std::vector<int> s_explicit_ids;
 uint32_t s_search_generation = 0;
 std::vector<int> s_matched;
 
@@ -156,6 +158,42 @@ std::vector<int> computeMatches(const std::vector<SpoolItem> &spools, const std:
     if (all) ids.push_back(sp.id);
   }
   return ids;
+}
+
+// Explicit ID list pushed by SpoolBuddy: only spools that exist in the loaded
+// inventory AND are placed on this device's configured shelves count as local
+// matches. Spools on other BuddySearch cabinets are ignored here.
+std::vector<int> computeExplicitMatches(const std::vector<SpoolItem> &spools,
+                                        const std::vector<int> &ids) {
+  std::vector<int> out;
+  for (int id : ids) {
+    if (id <= 0) continue;
+    bool dup = false;
+    for (int mid : out) {
+      if (mid == id) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) continue;
+    for (const auto &sp : spools) {
+      if (sp.id != id) continue;
+      if (sp.placed) out.push_back(id);
+      break;
+    }
+  }
+  return out;
+}
+
+// Recompute s_matched for the active search mode. Must be called with s_mutex
+// held. Explicit SpoolBuddy searches persist across inventory refreshes and
+// layout changes instead of being replaced by a text match on s_query.
+void recomputeMatchesLocked() {
+  if (s_explicit_search) {
+    s_matched = computeExplicitMatches(s_spools, s_explicit_ids);
+  } else {
+    s_matched = computeMatches(s_spools, s_query);
+  }
 }
 
 }  // namespace
@@ -349,7 +387,7 @@ void inventoryReapplyLayout() {
   }
   if (changed) {
     s_generation++;
-    s_matched = computeMatches(s_spools, s_query);
+    recomputeMatchesLocked();
   }
   xSemaphoreGive(s_mutex);
   if (changed) LOG_I("Regal-Layout auf Bestand angewendet (%d platziert)", placed);
@@ -458,7 +496,7 @@ void inventoryFetch() {
       s_error.clear();
       s_generation++;
       s_updated_ms = millis();
-      s_matched = computeMatches(s_spools, s_query);
+      recomputeMatchesLocked();
       matchedCount = (int) s_matched.size();
     } else {
       s_error = error.empty() ? "Bambuddy nicht erreichbar" : error;
@@ -478,10 +516,13 @@ void inventorySetSearch(const std::string &query) {
   if (!s_mutex) return;
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   s_query = trim(query);
+  s_explicit_search = false;
+  s_explicit_ids.clear();
   s_search_generation++;
-  s_matched = computeMatches(s_spools, s_query);
+  recomputeMatchesLocked();
+  uint32_t matchedCount = (uint32_t) s_matched.size();
   xSemaphoreGive(s_mutex);
-  LOG_I("Suche '%s': %u Treffer", s_query.c_str(), (unsigned) s_matched.size());
+  LOG_I("Suche '%s': %u Treffer", s_query.c_str(), (unsigned) matchedCount);
 }
 
 void inventorySetMatchedIds(const std::vector<int> &ids, const std::string &label) {
@@ -489,32 +530,28 @@ void inventorySetMatchedIds(const std::vector<int> &ids, const std::string &labe
   if (!s_mutex) return;
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   s_query = trim(label);
-  s_matched.clear();
+  s_explicit_search = true;
+  s_explicit_ids.clear();
   for (int id : ids) {
     if (id <= 0) continue;
-    bool exists = false;
-    for (const auto &sp : s_spools) {
-      if (sp.id == id) {
-        exists = true;
-        break;
-      }
-    }
-    if (!exists) continue;
+    if (s_explicit_ids.size() >= 512) break;
     bool dup = false;
-    for (int mid : s_matched) {
-      if (mid == id) {
+    for (int eid : s_explicit_ids) {
+      if (eid == id) {
         dup = true;
         break;
       }
     }
-    if (!dup) s_matched.push_back(id);
+    if (!dup) s_explicit_ids.push_back(id);
   }
-  if (s_query.empty() && !s_matched.empty()) s_query = "SpoolBuddy";
+  s_matched = computeExplicitMatches(s_spools, s_explicit_ids);
+  if (s_query.empty() && !s_explicit_ids.empty()) s_query = "SpoolBuddy";
   s_search_generation++;
   uint32_t matchedCount = (uint32_t) s_matched.size();
+  uint32_t totalCount = (uint32_t) s_explicit_ids.size();
   xSemaphoreGive(s_mutex);
-  LOG_I("SpoolBuddy-Suche '%s': %u von %u IDs markiert", s_query.c_str(), (unsigned) matchedCount,
-        (unsigned) ids.size());
+  LOG_I("SpoolBuddy-Suche '%s': %u von %u IDs auf diesem Geraet markiert", s_query.c_str(),
+        (unsigned) matchedCount, (unsigned) totalCount);
 }
 
 void inventoryClearSearch() {
@@ -522,6 +559,8 @@ void inventoryClearSearch() {
   if (!s_mutex) return;
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   s_query.clear();
+  s_explicit_search = false;
+  s_explicit_ids.clear();
   s_search_generation++;
   s_matched.clear();
   xSemaphoreGive(s_mutex);
