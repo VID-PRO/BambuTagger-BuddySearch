@@ -54,6 +54,20 @@ void sanitizeSettings() {
       BUDDYSEARCH_SHELF_PIN_DFLT_2, BUDDYSEARCH_SHELF_PIN_DFLT_3,
   };
   bool anyEnabled = false;
+  // Location format: must contain {shelf}, {row}, {col} exactly once each.
+  {
+    char *fmt = settings.location_format;
+    size_t len = strlen(fmt);
+    while (len > 0 && (fmt[0] == ' ' || fmt[0] == '\t')) {
+      memmove(fmt, fmt + 1, len);
+      len--;
+    }
+    while (len > 0 && (fmt[len - 1] == ' ' || fmt[len - 1] == '\t')) fmt[--len] = '\0';
+    if (!buddyLocationFormatValid(fmt)) {
+      copyField(settings.location_format, sizeof(settings.location_format),
+                BUDDYSEARCH_DEFAULT_LOCATION_FORMAT);
+    }
+  }
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
     ShelfConfig &sh = settings.shelves[i];
     if (!buddyPinAllowedForLed(sh.led_pin)) sh.led_pin = defaults[i];
@@ -137,6 +151,7 @@ void settingsSave() {
   doc["ap_password"] = settings.ap_password;
   doc["bambuddy_url"] = settings.bambuddy_url;
   doc["bambuddy_api_key"] = settings.bambuddy_api_key;
+  doc["location_format"] = settings.location_format;
   doc["brightness"] = settings.brightness;
   doc["highlight_color"] = settings.highlight_color;
   doc["pulse"] = settings.pulse;
@@ -194,6 +209,8 @@ void settingsLoad() {
   copyField(settings.ap_password, sizeof(settings.ap_password), doc["ap_password"] | "987654321");
   copyField(settings.bambuddy_url, sizeof(settings.bambuddy_url), doc["bambuddy_url"] | "");
   copyField(settings.bambuddy_api_key, sizeof(settings.bambuddy_api_key), doc["bambuddy_api_key"] | "");
+  copyField(settings.location_format, sizeof(settings.location_format),
+            doc["location_format"] | BUDDYSEARCH_DEFAULT_LOCATION_FORMAT);
   // Legacy global geometry (or previously saved global keys) seeds shelves that
   // do not yet carry their own rows/cols/pixels_per_spool.
   const int legacyRows = doc["rows"] | BUDDYSEARCH_DEFAULT_ROWS;
@@ -283,6 +300,33 @@ bool buddyPinAllowedForLed(int pin) {
 const int *buddyAllowedLedPins(size_t &count) {
   count = sizeof(s_allowedPins) / sizeof(s_allowedPins[0]);
   return s_allowedPins;
+}
+
+bool buddyLocationFormatValid(const char *fmt) {
+  if (!fmt || !fmt[0]) return false;
+  size_t len = strlen(fmt);
+  if (len >= BUDDYSEARCH_LOCATION_FORMAT_LEN) return false;
+  int shelf = 0, row = 0, col = 0;
+  for (size_t i = 0; i < len;) {
+    char c = fmt[i];
+    if (c == '{') {
+      size_t end = i + 1;
+      while (end < len && fmt[end] != '}') end++;
+      if (end >= len) return false;
+      size_t tl = end - i - 1;
+      const char *t = fmt + i + 1;
+      if (tl == 5 && strncmp(t, "shelf", 5) == 0) shelf++;
+      else if (tl == 3 && strncmp(t, "row", 3) == 0) row++;
+      else if (tl == 3 && strncmp(t, "col", 3) == 0) col++;
+      else return false;
+      i = end + 1;
+    } else if (c == '}') {
+      return false;
+    } else {
+      i++;
+    }
+  }
+  return shelf == 1 && row == 1 && col == 1;
 }
 
 int buddyDefaultShelfPin(int index) {

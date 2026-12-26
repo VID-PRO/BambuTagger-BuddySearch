@@ -48,6 +48,7 @@ function demoConfig(): BuddyConfig {
     bambuddy: {
       url: 'http://192.168.1.100:8000',
       apiKeySet: true,
+      locationFormat: '{shelf} Row {row} Col {col}',
     },
     led: {
       brightness: 75,
@@ -347,6 +348,7 @@ export function BuddyProvider({ children }: { children: React.ReactNode }) {
       if (mode === 'demo' && demoRef.current) {
         const { cfg } = demoRef.current;
         cfg.bambuddy.url = update.url;
+        if (update.locationFormat !== undefined) cfg.bambuddy.locationFormat = update.locationFormat;
         setConfig({ ...cfg });
         setStatus(demoStatus(cfg, demoRef.current.query, demoRef.current.spools));
         toast('Einstellungen gespeichert (Demo)', 'ok');

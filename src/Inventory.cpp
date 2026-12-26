@@ -160,44 +160,154 @@ std::vector<int> computeMatches(const std::vector<SpoolItem> &spools, const std:
 
 }  // namespace
 
+namespace {
+
+enum LocationTokenType : uint8_t { LOC_LIT, LOC_SHELF, LOC_ROW, LOC_COL };
+
+struct LocationToken {
+  LocationTokenType type;
+  std::string lit;
+};
+
+// Compiles "{shelf} Row {row} Col {col}" (or any custom order/literals) into
+// tokens. Requires {shelf}, {row} and {col} exactly once each.
+bool compileLocationFormat(const char *fmt, std::vector<LocationToken> &out) {
+  out.clear();
+  if (!fmt || !fmt[0]) return false;
+  std::string lit;
+  int shelf = 0, row = 0, col = 0;
+  for (size_t i = 0; fmt[i];) {
+    char c = fmt[i];
+    if (c == '{') {
+      size_t end = i + 1;
+      while (fmt[end] && fmt[end] != '}') end++;
+      if (!fmt[end]) return false;
+      size_t tl = end - i - 1;
+      const char *t = fmt + i + 1;
+      LocationTokenType type;
+      if (tl == 5 && strncmp(t, "shelf", 5) == 0) {
+        type = LOC_SHELF;
+        shelf++;
+      } else if (tl == 3 && strncmp(t, "row", 3) == 0) {
+        type = LOC_ROW;
+        row++;
+      } else if (tl == 3 && strncmp(t, "col", 3) == 0) {
+        type = LOC_COL;
+        col++;
+      } else {
+        return false;
+      }
+      if (!lit.empty()) {
+        out.push_back({LOC_LIT, lit});
+        lit.clear();
+      }
+      out.push_back({type, ""});
+      i = end + 1;
+    } else if (c == '}') {
+      return false;
+    } else {
+      lit += c;
+      i++;
+    }
+  }
+  if (!lit.empty()) out.push_back({LOC_LIT, lit});
+  return shelf == 1 && row == 1 && col == 1;
+}
+
+// Literals match case-insensitively; whitespace in the template matches zero
+// or more whitespace characters in the location string. Keeps the default
+// tolerant of "Row4", "row 4" and extra spaces.
+bool matchLocationLiteral(const std::string &lit, const std::string &in, size_t &pos) {
+  size_t p = pos;
+  for (size_t i = 0; i < lit.size();) {
+    unsigned char c = (unsigned char) lit[i];
+    if (isspace(c)) {
+      while (i < lit.size() && isspace((unsigned char) lit[i])) i++;
+      while (p < in.size() && isspace((unsigned char) in[p])) p++;
+    } else {
+      if (p >= in.size() || tolower((unsigned char) in[p]) != tolower(c)) return false;
+      p++;
+      i++;
+    }
+  }
+  pos = p;
+  return true;
+}
+
+bool matchLocationTokens(const std::vector<LocationToken> &tokens, size_t ti,
+                         const std::string &in, size_t pos, std::string &shelf, int &row,
+                         int &col) {
+  if (ti >= tokens.size()) {
+    while (pos < in.size() && isspace((unsigned char) in[pos])) pos++;
+    return pos == in.size();
+  }
+  const LocationToken &tok = tokens[ti];
+  if (tok.type == LOC_LIT) {
+    size_t p = pos;
+    if (!matchLocationLiteral(tok.lit, in, p)) return false;
+    return matchLocationTokens(tokens, ti + 1, in, p, shelf, row, col);
+  }
+  if (tok.type == LOC_SHELF) {
+    size_t start = pos;
+    while (start < in.size() && isspace((unsigned char) in[start])) start++;
+    for (size_t end = start + 1; end <= in.size(); end++) {
+      std::string cand = trim(in.substr(start, end - start));
+      if (cand.empty()) continue;
+      std::string s = shelf;
+      int r = row, c = col;
+      if (matchLocationTokens(tokens, ti + 1, in, end, s, r, c)) {
+        shelf = cand;
+        row = r;
+        col = c;
+        return true;
+      }
+    }
+    return false;
+  }
+  // {row} / {col}: 1-3 decimal digits, value 1..999 (1-based like Bambuddy).
+  size_t p = pos;
+  while (p < in.size() && isspace((unsigned char) in[p])) p++;
+  int val = 0;
+  for (int digits = 0; digits < 3 && p < in.size() && isdigit((unsigned char) in[p]); digits++) {
+    val = val * 10 + (in[p] - '0');
+    p++;
+    if (val <= 0) continue;
+    std::string s = shelf;
+    int r = row, c = col;
+    if (tok.type == LOC_ROW) r = val;
+    else c = val;
+    if (matchLocationTokens(tokens, ti + 1, in, p, s, r, c)) {
+      shelf = s;
+      row = r;
+      col = c;
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 bool parseSpoolLocation(const std::string &location, std::string &shelf, int &row, int &col) {
   shelf.clear();
   row = 0;
   col = 0;
-  std::string raw = location;
+  std::string raw = trim(location);
   if (raw.empty()) return false;
-  std::string low = lower(raw);
-  size_t rp = low.find("row");
-  size_t cp = low.find("col");
-  if (rp == std::string::npos || cp == std::string::npos) return false;
-
-  // Read the first integer after each keyword.
-  auto readIntAfter = [&](size_t pos, int &out) -> bool {
-    size_t p = pos + 3;
-    while (p < low.size() && !isdigit((unsigned char) low[p])) {
-      if (isalpha((unsigned char) low[p])) return false;
-      p++;
-    }
-    if (p >= low.size()) return false;
-    int v = 0;
-    while (p < low.size() && isdigit((unsigned char) low[p])) {
-      v = v * 10 + (low[p] - '0');
-      if (v > 999) return false;
-      p++;
-    }
-    out = v;
-    return true;
-  };
-
-  if (!readIntAfter(rp, row) || !readIntAfter(cp, col)) return false;
-  if (row <= 0 || col <= 0) return false;
-
-  size_t first = rp < cp ? rp : cp;
-  shelf = trim(raw.substr(0, first));
-  // Remove a dangling separator before "Row"/"Col".
-  while (!shelf.empty() && (shelf.back() == '-' || shelf.back() == ',' || shelf.back() == ' ')) {
-    shelf.pop_back();
+  const char *fmt = settings.location_format[0] ? settings.location_format
+                                                : BUDDYSEARCH_DEFAULT_LOCATION_FORMAT;
+  std::vector<LocationToken> tokens;
+  if (!compileLocationFormat(fmt, tokens)) {
+    tokens.clear();
+    if (!compileLocationFormat(BUDDYSEARCH_DEFAULT_LOCATION_FORMAT, tokens)) return false;
   }
+  std::string outShelf;
+  int outRow = 0, outCol = 0;
+  if (!matchLocationTokens(tokens, 0, raw, 0, outShelf, outRow, outCol)) return false;
+  if (outShelf.empty() || outRow <= 0 || outCol <= 0) return false;
+  shelf = outShelf;
+  row = outRow;
+  col = outCol;
   return true;
 }
 

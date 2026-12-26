@@ -102,6 +102,7 @@ export interface NetworkConfig {
 export interface BambuddyConfig {
   url: string;
   apiKeySet: boolean;
+  locationFormat: string;
 }
 
 export interface LedConfig extends LedInfo {}
@@ -133,6 +134,7 @@ export interface LogLine {
 export interface BambuddyUpdate {
   url: string;
   apiKey?: string;
+  locationFormat?: string;
 }
 
 export interface LedUpdate {

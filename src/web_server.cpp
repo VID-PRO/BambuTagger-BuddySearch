@@ -305,6 +305,7 @@ void fillConfigJson(const BuddySettings &cfg, JsonObject root) {
   JsonObject b = root.createNestedObject("bambuddy");
   b["url"] = cfg.bambuddy_url;
   b["apiKeySet"] = cfg.bambuddy_api_key[0] != '\0';
+  b["locationFormat"] = cfg.location_format;
 
   fillLedJson(root.createNestedObject("led"));
 }
@@ -453,6 +454,8 @@ void handlePutBambuddy() {
   if (!body.is<JsonObject>()) return sendError(400, "Ungültiger Request");
 
   bool changed = false;
+  bool endpointChanged = false;
+  bool formatChanged = false;
 
   if (body.containsKey("url")) {
     const char *url = body["url"] | "";
@@ -460,6 +463,7 @@ void handlePutBambuddy() {
     if (strcmp(settings.bambuddy_url, url) != 0) {
       copyStr(settings.bambuddy_url, sizeof(settings.bambuddy_url), url);
       changed = true;
+      endpointChanged = true;
     }
   }
   if (body.containsKey("apiKey")) {
@@ -469,14 +473,34 @@ void handlePutBambuddy() {
       if (strcmp(settings.bambuddy_api_key, key) != 0) {
         copyStr(settings.bambuddy_api_key, sizeof(settings.bambuddy_api_key), key);
         changed = true;
+        endpointChanged = true;
       }
+    }
+  }
+  if (body.containsKey("locationFormat")) {
+    const char *fmt = body["locationFormat"] | "";
+    if (strlen(fmt) >= BUDDYSEARCH_LOCATION_FORMAT_LEN) {
+      return sendError(400, "Location-Format ist zu lang (maximal 63 Zeichen).");
+    }
+    char buf[BUDDYSEARCH_LOCATION_FORMAT_LEN];
+    copyStr(buf, sizeof(buf), fmt);
+    trimInPlace(buf);
+    if (!buddyLocationFormatValid(buf)) {
+      return sendError(400, "Location-Format muss {shelf}, {row} und {col} je einmal enthalten.");
+    }
+    if (strcmp(settings.location_format, buf) != 0) {
+      copyStr(settings.location_format, sizeof(settings.location_format), buf);
+      changed = true;
+      formatChanged = true;
     }
   }
 
   if (changed) {
     settingsSave();
-    LOG_I("Bambuddy-Konfiguration gespeichert (URL=%s)", settings.bambuddy_url);
-    inventoryRequestRefresh();
+    LOG_I("Bambuddy-Konfiguration gespeichert (URL=%s, Location-Format=%s)", settings.bambuddy_url,
+          settings.location_format);
+    if (endpointChanged) inventoryRequestRefresh();
+    if (formatChanged) inventoryReapplyLayout();
   }
   DynamicJsonDocument doc(6144);
   fillConfigResponse(doc, false);

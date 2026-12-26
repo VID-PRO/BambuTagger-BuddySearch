@@ -14,11 +14,16 @@ function BambuddyCard() {
   const cfg = k.config!.bambuddy;
   const [url, setUrl] = useState(cfg.url);
   const [apiKey, setApiKey] = useState('');
+  const [locationFormat, setLocationFormat] = useState(cfg.locationFormat || '{shelf} Row {row} Col {col}');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setUrl(cfg.url);
   }, [cfg.url]);
+
+  useEffect(() => {
+    if (cfg.locationFormat) setLocationFormat(cfg.locationFormat);
+  }, [cfg.locationFormat]);
 
   const save = async () => {
     setSaving(true);
@@ -26,6 +31,7 @@ function BambuddyCard() {
       await k.saveBambuddy({
         url: url.trim(),
         apiKey: apiKey.trim() || undefined,
+        locationFormat: locationFormat.trim(),
       });
       setApiKey('');
     } finally {
@@ -60,11 +66,20 @@ function BambuddyCard() {
           autoComplete="new-password"
           spellCheck={false}
         />
+        <TextField
+          label="Location-Format"
+          value={locationFormat}
+          onChange={(e) => setLocationFormat(e.target.value)}
+          placeholder="{shelf} Row {row} Col {col}"
+          hint="Platzhalter {shelf}, {row}, {col} (je einmal, 1-basiert). Reihenfolge, Trennzeichen und Texte sind frei wählbar, z. B. {shelf}/{row}/{col} oder {row}-{col}@{shelf}."
+          autoComplete="off"
+          spellCheck={false}
+        />
       </div>
       <p className="field-hint">
-        Die Position einer Spule kommt aus Bambuddy im Format <strong>Regalname Row N Col M</strong> (z. B.{' '}
-        <code>Billy-01 Row 4 Col 1</code>). Regalnamen und Raster (Reihen, Spalten, Pixel pro Spule) werden pro Regal
-        unter <strong>LED-Band &amp; Regale</strong> konfiguriert.
+        Die Position einer Spule kommt aus Bambuddy im eingestellten <strong>Location-Format</strong> (Standard:{' '}
+        <code>{'{shelf} Row {row} Col {col}'}</code>, z. B. <code>Billy-01 Row 4 Col 1</code>). Jedes Regal nutzt
+        außerdem sein eigenes Raster (Reihen, Spalten, Pixel pro Spule) unter <strong>LED-Band &amp; Regale</strong>.
       </p>
       <div className="hero-actions">
         <Button icon={<Save size={15} />} onClick={() => void save()} loading={saving}>

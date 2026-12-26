@@ -48,6 +48,20 @@ Billy-01 Row 4 Col 1
 +------------------- Regalname (pro Regal konfigurierbar, Standard: Billy-01)
 ```
 
+Das **Location-Format ist frei anpassbar** (Web-UI unter **Einstellungen -> Bambuddy ->
+Location-Format** bzw. `PUT /api/config/bambuddy` mit `locationFormat`):
+
+- Platzhalter: `{shelf}`, `{row}`, `{col}` &ndash; jeder genau einmal.
+- Reihenfolge, Trennzeichen und feste Texte sind frei w&auml;hlbar; Gro&szlig;-/
+  Kleinschreibung und zus&auml;tzliche Leerzeichen spielen keine Rolle.
+  `{row}` und `{col}` sind 1-basiert (1&ndash;999).
+- Standard: `{shelf} Row {row} Col {col}` (passt z.&nbsp;B. auf
+  `Billy-01 Row 4 Col 1`, `billy-01 row4 col3` usw.).
+- Beispiele: `{shelf}/{row}/{col}` &rarr; `Billy-01/4/3`,
+  `Regal {shelf} Reihe {row} Spalte {col}`, `{row}-{col}@{shelf}` &rarr; `4-3@Billy-01`.
+- Nach dem Speichern wird der bereits geladene Bestand sofort lokal neu ausgewertet,
+  ohne erneuten Bambuddy-Abruf.
+
 ## Hardware
 
 | Bauteil | Empfehlung |
@@ -271,7 +285,7 @@ Die Firmware kann direkt aus einem GitHub-Release aktualisiert werden:
 | Seite | Funktionen |
 | --- | --- |
 | **Spulensuche** | Suchfeld, Regal-Tabs mit Trefferzahl, Schrankraster mit regalindividuellem Raster, LED-Streifen-Vorschau, Trefferliste mit Position; zeigt automatisch das Regal mit den meisten Treffern |
-| **Einstellungen** | Bambuddy-URL/API-Key; bis zu 4 Regale mit Name, Aktivierung, **Reihen, Spalten, Pixel/Spule, GPIO** einzeln; LED-Helligkeit/Farbe/Puls/**LED in Spulenfarbe**; WLAN-Scan, Hostname, Hotspot |
+| **Einstellungen** | Bambuddy-URL/API-Key, **Location-Format** (`{shelf}`, `{row}`, `{col}`); bis zu 4 Regale mit Name, Aktivierung, **Reihen, Spalten, Pixel/Spule, GPIO** einzeln; LED-Helligkeit/Farbe/Puls/**LED in Spulenfarbe**; WLAN-Scan, Hostname, Hotspot |
 | **Firmware** | GitHub-Release-Pr&uuml;fung und Ein-Klick-OTA, lokaler Firmware-Upload, Ger&auml;teinfo, Systemprotokoll, Neustart, Werkseinstellungen |
 
 Demo-Modus: `http://<adresse>/?demo=1` oder automatisch, wenn kein Ger&auml;t erreichbar ist.
@@ -287,7 +301,7 @@ Demo-Modus: `http://<adresse>/?demo=1` oder automatisch, wenn kein Ger&auml;t er
 | POST | `/api/search` | `{"query":"..."}` &ndash; Suche ausf&uuml;hren, Antwort = Status. Optional `{"query":"...","ids":[15,16]}` f&uuml;r explizite Spulen-IDs (SpoolBuddy-Weiterleitung) &ndash; markiert genau diese Spulen; `{"query":"","ids":[]}` leert die Suche |
 | POST | `/api/search/clear` | Suche beenden / LEDs aus |
 | POST | `/api/inventory/refresh` | Bestand sofort von Bambuddy laden |
-| PUT | `/api/config/bambuddy` | Bambuddy-URL und API-Key |
+| PUT | `/api/config/bambuddy` | Bambuddy-URL, API-Key und `locationFormat` (Platzhalter `{shelf}`, `{row}`, `{col}`) |
 | PUT | `/api/config/led` | Helligkeit (0&ndash;100), Farbe (`#RRGGBB`), Puls, `spoolColor` (LED in Spulenfarbe), `shelves:[{name,pin,enabled,rows,cols,pixelsPerSpool}]` |
 | PUT | `/api/config/wifi` | WLAN-Zugang, Hostname, Hotspot-Einstellungen (Neustart) |
 | POST | `/api/wifi/scan` | WLAN-Scan |

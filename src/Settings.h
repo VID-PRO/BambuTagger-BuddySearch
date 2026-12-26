@@ -9,6 +9,8 @@
 #define BUDDYSEARCH_DEFAULT_PIXELS 2
 #define BUDDYSEARCH_MAX_SHELVES 4
 #define BUDDYSEARCH_MAX_LEDS 300
+#define BUDDYSEARCH_LOCATION_FORMAT_LEN 64
+#define BUDDYSEARCH_DEFAULT_LOCATION_FORMAT "{shelf} Row {row} Col {col}"
 
 #ifdef BUDDYSEARCH_HEADLESS
 // ESP32-S3 N16R8 headless module: four LED strips on the free header GPIOs
@@ -54,6 +56,7 @@ struct ShelfConfig {
 bool buddyPinAllowedForLed(int pin);
 int buddyDefaultShelfPin(int index);
 const int *buddyAllowedLedPins(size_t &count);
+bool buddyLocationFormatValid(const char *fmt);
 
 struct BuddySettings {
   // Network
@@ -67,6 +70,9 @@ struct BuddySettings {
   // Bambuddy backend + cabinet layout
   char bambuddy_url[160] = "";
   char bambuddy_api_key[160] = "";
+  // Template for Bambuddy storage_location strings. Placeholders:
+  // {shelf}, {row}, {col}; literals/spacing/order are freely configurable.
+  char location_format[BUDDYSEARCH_LOCATION_FORMAT_LEN] = BUDDYSEARCH_DEFAULT_LOCATION_FORMAT;
 
   // Up to 4 shelves, one WS2812B GPIO and one raster geometry per shelf.
   ShelfConfig shelves[BUDDYSEARCH_MAX_SHELVES] = {
