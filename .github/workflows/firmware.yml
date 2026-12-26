@@ -61,30 +61,38 @@ jobs:
         run: python scripts/embed_web.py
 
       - name: Build firmware
-        run: pio run -e esp32-8048s043
+        run: pio run -e esp32-8048s043 -e esp32-s3-headless
 
       - name: Prepare OTA and factory firmware images
         run: |
           set -euo pipefail
-          BUILD=.pio/build/esp32-8048s043
           BOOT_APP0=$(find "$HOME/.platformio/packages"/framework-arduinoespressif32* \
             -path '*/tools/partitions/boot_app0.bin' 2>/dev/null | head -1)
           echo "boot_app0: $BOOT_APP0"
           test -n "$BOOT_APP0"
           mkdir -p dist
 
-          # OTA image (app partition only) - used by web upload and GitHub OTA.
-          cp "$BUILD/firmware.bin" dist/BambuTagger-BuddySearch-ota.bin
-          cp "$BUILD/firmware.bin" dist/firmware.bin
+          make_images() {
+            local env="$1"
+            local prefix="$2"
+            local build=".pio/build/$env"
+            test -f "$build/firmware.bin"
+            # OTA image (app partition only) - used by web upload and GitHub OTA.
+            cp "$build/firmware.bin" "dist/${prefix}-ota.bin"
+            # Factory image (bootloader + partition table + boot_app0 + app) for USB flashing.
+            python -m esptool --chip esp32s3 merge-bin \
+              -o "dist/${prefix}.bin" \
+              --flash-mode qio --flash-freq 80m --flash-size 16MB \
+              0x0     "$build/bootloader.bin" \
+              0x8000  "$build/partitions.bin" \
+              0xe000  "$BOOT_APP0" \
+              0x10000 "$build/firmware.bin"
+          }
 
-          # Factory image (bootloader + partition table + boot_app0 + app) for USB flashing.
-          python -m esptool --chip esp32s3 merge-bin \
-            -o dist/BambuTagger-BuddySearch.bin \
-            --flash-mode qio --flash-freq 80m --flash-size 16MB \
-            0x0     "$BUILD/bootloader.bin" \
-            0x8000  "$BUILD/partitions.bin" \
-            0xe000  "$BOOT_APP0" \
-            0x10000 "$BUILD/firmware.bin"
+          make_images esp32-8048s043 "BambuTagger-BuddySearch"
+          make_images esp32-s3-headless "BambuTagger-BuddySearch-headless"
+          # Generic OTA fallback for the display variant (existing GitHub OTA clients).
+          cp .pio/build/esp32-8048s043/firmware.bin dist/firmware.bin
 
           ls -lh dist
           sha256sum dist/*
@@ -105,6 +113,8 @@ jobs:
           gh release upload "${{ github.event.release.tag_name }}" \
             dist/BambuTagger-BuddySearch.bin \
             dist/BambuTagger-BuddySearch-ota.bin \
+            dist/BambuTagger-BuddySearch-headless.bin \
+            dist/BambuTagger-BuddySearch-headless-ota.bin \
             dist/firmware.bin --clobber
 
       - name: Create release for version tag and attach firmware
@@ -120,4 +130,6 @@ jobs:
           gh release upload "$TAG" \
             dist/BambuTagger-BuddySearch.bin \
             dist/BambuTagger-BuddySearch-ota.bin \
+            dist/BambuTagger-BuddySearch-headless.bin \
+            dist/BambuTagger-BuddySearch-headless-ota.bin \
             dist/firmware.bin --clobber

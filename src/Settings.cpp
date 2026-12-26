@@ -5,7 +5,7 @@
 #include <ctype.h>
 #include <string.h>
 
-#include "display/display_driver.h"
+#include "display/backlight.h"
 
 BuddySettings settings;
 

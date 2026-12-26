@@ -4,32 +4,45 @@
 #include <WiFi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#ifndef BUDDYSEARCH_HEADLESS
 #include <hal/gdma_ll.h>
 #include <soc/gdma_channel.h>
+#endif
 
 #include "BuddyLeds.h"
 #include "Inventory.h"
 #include "NetworkManager.h"
 #include "Settings.h"
 #include "config.h"
+#ifndef BUDDYSEARCH_HEADLESS
 #include "display/display_driver.h"
 #include "display/touch_calibration.h"
+#endif
 #include "logbuf.h"
 #include "ui/BuddyUi.h"
 #include "version.h"
 #include "web_assets.h"
 #include "web_server.h"
 
+#ifdef BUDDYSEARCH_HEADLESS
+#define BUDDYSEARCH_DEVICE_LABEL "ESP32-S3 N16R8 Headless"
+#else
+#define BUDDYSEARCH_DEVICE_LABEL "Sunton ESP32-8048S043"
+#endif
+
+#ifndef BUDDYSEARCH_HEADLESS
 // Global LCD instance (extern in display_driver.h).
 LGFX lcd;
 bool g_displayReady = false;
 int g_backlightBlankCount = 0;
+#endif
 
 namespace {
 
 TaskHandle_t s_ledTask = nullptr;
 TaskHandle_t s_inventoryTask = nullptr;
 
+#ifndef BUDDYSEARCH_HEADLESS
 // Boost the RGB panel GDMA channel so the continuous display scanout keeps
 // priority over WiFi traffic (same fix as BambuTagger-Console). The helpers
 // are static inline functions from hal/gdma_ll.h (already included above).
@@ -44,6 +57,7 @@ void boostRgbDmaPriority() {
   }
   LOG_W("LCD RGB DMA Kanal nicht gefunden");
 }
+#endif
 
 // The Sunton board previously ran BambuTagger-Console, which stored its WiFi
 // credentials in NVS namespace "bambu_mon". On the first BuddySearch boot we
@@ -95,13 +109,16 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   logInit();
-  LOG_I("%s %s (web %s) - Sunton ESP32-8048S043", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION, WEB_BUILD_ID);
-  Serial.printf("\n=== %s %s (Sunton ESP32-8048S043) ===\n", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION);
+  LOG_I("%s %s (web %s) - %s", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION, WEB_BUILD_ID,
+        BUDDYSEARCH_DEVICE_LABEL);
+  Serial.printf("\n=== %s %s (%s) ===\n", BUDDYSEARCH_NAME, BUDDYSEARCH_VERSION,
+                BUDDYSEARCH_DEVICE_LABEL);
 
   settingsStorageInit();
   settingsLoad();
   migrateConsoleWifi();
 
+#ifndef BUDDYSEARCH_HEADLESS
   // Display driver + LVGL + GT911 touch (shares Console's touch calibration).
   display_init();
   g_displayReady = true;
@@ -113,6 +130,9 @@ void setup() {
     lcd.fillScreen(TFT_BLACK);
   }
   uiBegin();
+#else
+  LOG_I("Headless-Modus: kein Display/Touch, Bedienung ueber Web-UI");
+#endif
 
   LOG_I("Konfiguration: %d Regal(e) aktiv", buddyEnabledShelves());
   for (int i = 0; i < BUDDYSEARCH_MAX_SHELVES; i++) {
@@ -135,6 +155,8 @@ void setup() {
 void loop() {
   webLoop();
   networkLoop();
+#ifndef BUDDYSEARCH_HEADLESS
   uiLoop();
+#endif
   delay(2);
 }

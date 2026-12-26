@@ -15,7 +15,7 @@
 #include "Inventory.h"
 #include "NetworkManager.h"
 #include "Settings.h"
-#include "display/display_driver.h"
+#include "display/backlight.h"
 #include "logbuf.h"
 #include "ui/BuddyUi.h"
 #include "version.h"
@@ -839,7 +839,12 @@ static GhReleaseInfo fetchLatestRelease() {
     return r;
   }
   // Never pick the factory image for OTA - only app-only images are safe.
+  // The headless N16R8 build must not pull the display firmware (and vice versa).
+#ifdef BUDDYSEARCH_HEADLESS
+  static const char *const preferred[] = {"BambuTagger-BuddySearch-headless-ota.bin"};
+#else
   static const char *const preferred[] = {"BambuTagger-BuddySearch-ota.bin", "firmware.bin"};
+#endif
   String url, assetName;
   int size = 0;
   JsonArray assets = doc["assets"].as<JsonArray>();

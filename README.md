@@ -250,10 +250,23 @@ npm install
 npm run build
 cd ..
 python scripts/embed_web.py
+
+# Touch-Display (Sunton ESP32-8048S043)
 pio run -e esp32-8048s043
+
+# Headless (nacktes ESP32-S3-N16R8-Modul: 16 MB Flash, 8 MB OPI-PSRAM, kein Display/Touch)
+pio run -e esp32-s3-headless
 ```
 
-Die Firmware liegt unter `.pio/build/esp32-8048s043/firmware.bin` (OTA-Image) und kann &uuml;ber die Weboberfl&auml;che (Firmware-Seite) aktualisiert werden.
+Die Display-Firmware liegt unter `.pio/build/esp32-8048s043/firmware.bin`, die
+Headless-Firmware unter `.pio/build/esp32-s3-headless/firmware.bin`. Beide
+k&ouml;nnen &uuml;ber die Weboberfl&auml;che (Firmware-Seite) aktualisiert werden.
+Die Headless-Variante wird vollst&auml;ndig &uuml;ber die Web-UI eingerichtet
+(Hotspot-Fallback mit Captive Portal) und bietet dieselbe REST-API, Regal-/LED-
+Steuerung, Inventar-Suche und GitHub-OTA wie die Display-Variante. Im Release
+hei&szlig;en die Dateien `BambuTagger-BuddySearch-headless.bin` (Factory) und
+`BambuTagger-BuddySearch-headless-ota.bin` (OTA); die Headless-Firmware w&auml;hlt
+beim GitHub-OTA gezielt nur das Headless-OTA-Image aus.
 
 ## Projektstruktur
 
